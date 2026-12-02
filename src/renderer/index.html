@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>1С-Доктор</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <img src="assets/logo.svg" alt="" class="brand-logo">
+        <div>
+          <div class="brand-name">1С-Доктор</div>
+          <div class="brand-sub">ускорение запуска 1С</div>
+        </div>
+      </div>
+      <nav class="nav">
+        <button class="nav-item active" data-view="home"><span class="ico">⌂</span>Диагностика</button>
+        <button class="nav-item" data-view="monitor"><span class="ico">∿</span>Мониторинг</button>
+        <button class="nav-item" data-view="results"><span class="ico">✚</span>Результаты</button>
+        <button class="nav-item" data-view="history"><span class="ico">◷</span>История</button>
+        <button class="nav-item" data-view="about"><span class="ico">ⓘ</span>О программе</button>
+      </nav>
+      <div class="sidebar-foot">
+        <div id="envBadge" class="env-badge hidden">ДЕМО-РЕЖИМ</div>
+        <div id="adminBadge" class="muted small"></div>
+        <div id="appVersion" class="muted small"></div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <!-- ===================== HOME ===================== -->
+      <section class="view active" id="view-home">
+        <div class="hero">
+          <div>
+            <h1>Проверка и ускорение запуска 1С:Предприятие 8</h1>
+            <p class="muted">Программа включит мониторинг ресурсов, запустит выбранную базу 1С, измерит время каждого этапа запуска,
+              соберёт и проверит все параметры, влияющие на скорость, и предложит решения — большинство из них применяются одной кнопкой.</p>
+          </div>
+          <ol class="steps">
+            <li><b>1</b><span>Мониторинг</span></li>
+            <li><b>2</b><span>Запуск 1С</span></li>
+            <li><b>3</b><span>Сбор параметров</span></li>
+            <li><b>4</b><span>Решения</span></li>
+          </ol>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-title">Параметры запуска</div>
+            <div id="discoverState" class="discover-state"><span class="spinner"></span> Поиск платформ и информационных баз…</div>
+
+            <div class="form" id="launchForm">
+              <label class="field">
+                <span>Информационная база</span>
+                <select id="baseSelect"></select>
+              </label>
+              <div class="field hidden" id="customBaseRow">
+                <span>Путь к базе (каталог файловой базы, <code>сервер\база</code> или URL веб-публикации)</span>
+                <div class="row">
+                  <input id="customPath" type="text" placeholder="D:\Bases\Buh">
+                  <button class="btn ghost" id="pickFolderBtn" type="button">Обзор…</button>
+                </div>
+              </div>
+              <div class="row-2">
+                <label class="field">
+                  <span>Версия платформы</span>
+                  <select id="installSelect"></select>
+                </label>
+                <div class="field">
+                  <span>Клиент</span>
+                  <div class="segmented" id="clientSeg">
+                    <button type="button" data-v="thin" class="active">Тонкий</button>
+                    <button type="button" data-v="thick">Толстый</button>
+                  </div>
+                </div>
+              </div>
+              <div class="row-2">
+                <label class="field">
+                  <span>Пользователь 1С <i class="muted">(необязательно)</i></span>
+                  <input id="user" type="text" autocomplete="off" placeholder="Администратор">
+                </label>
+                <label class="field">
+                  <span>Пароль</span>
+                  <input id="password" type="password" autocomplete="off">
+                </label>
+              </div>
+              <p class="hint">Если пользователь не указан, время ввода пароля в окне авторизации будет автоматически исключено из замера.</p>
+              <details class="advanced">
+                <summary>Дополнительно</summary>
+                <div class="row-2">
+                  <label class="field">
+                    <span>Максимальное время ожидания, сек</span>
+                    <input id="timeoutSec" type="number" min="30" max="1200" value="240">
+                  </label>
+                  <label class="check">
+                    <input id="closeAfter" type="checkbox">
+                    <span>Закрыть 1С после замера</span>
+                  </label>
+                </div>
+              </details>
+              <div class="actions">
+                <button class="btn primary big" id="startBtn" disabled>▶ Начать диагностику</button>
+                <button class="btn ghost" id="checkBtn" disabled>Проверить настройки без запуска 1С</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="col">
+            <div class="card">
+              <div class="card-title">Обнаружено на компьютере</div>
+              <div class="kv" id="foundInfo">
+                <div><span>Платформы 1С</span><b id="fPlatforms">—</b></div>
+                <div><span>Информационные базы</span><b id="fBases">—</b></div>
+                <div><span>Компьютер</span><b id="fComputer">—</b></div>
+                <div><span>Права администратора</span><b id="fAdmin">—</b></div>
+              </div>
+              <div id="runningWarn" class="alert warn hidden">Сейчас уже запущены окна 1С. Для точного «холодного» замера закройте их.</div>
+            </div>
+            <div class="card">
+              <div class="card-title">Что проверяется</div>
+              <ul class="checklist">
+                <li>Время запуска по этапам: старт платформы, авторизация, загрузка конфигурации</li>
+                <li>Нагрузка на процессор, диск, память и сеть во время запуска</li>
+                <li>Антивирус и исключения для каталогов 1С</li>
+                <li>План электропитания, память, тип дисков (SSD/HDD)</li>
+                <li>Версия и разрядность платформы, технологический журнал</li>
+                <li>Поиск аппаратных ключей HASP, nethasp.ini</li>
+                <li>Кэш 1С, временные файлы, журнал регистрации</li>
+                <li>Расположение и размер базы, задержки до сервера 1С</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===================== MONITOR ===================== -->
+      <section class="view" id="view-monitor">
+        <div class="monitor-head card">
+          <div class="timer-block">
+            <div class="muted small">Время с момента запуска 1С</div>
+            <div class="timer" id="timer">0,0 с</div>
+            <div class="stage" id="stageLabel">Ожидание</div>
+          </div>
+          <ol class="stepper" id="stepper">
+            <li data-s="monitor">Мониторинг</li>
+            <li data-s="baseline">Фон</li>
+            <li data-s="launch">Запуск 1С</li>
+            <li data-s="waiting">Загрузка</li>
+            <li data-s="collect">Сбор параметров</li>
+            <li data-s="analyze">Анализ</li>
+          </ol>
+          <div class="monitor-actions">
+            <button class="btn success" id="markReadyBtn" disabled title="Нажмите, когда 1С полностью загрузилась и готова к работе">✓ 1С загрузилась</button>
+            <button class="btn ghost" id="cancelBtn" disabled>Отмена</button>
+          </div>
+        </div>
+
+        <div class="metrics">
+          <div class="metric"><span>CPU системы</span><b id="mCpu">—</b><i class="bar"><em id="mCpuBar"></em></i></div>
+          <div class="metric"><span>CPU клиента 1С</span><b id="mC1">—</b><i class="bar green"><em id="mC1Bar"></em></i></div>
+          <div class="metric"><span>Память 1С</span><b id="mWs">—</b><i class="muted small" id="mFree"></i></div>
+          <div class="metric"><span>Загрузка диска</span><b id="mDisk">—</b><i class="bar orange"><em id="mDiskBar"></em></i></div>
+          <div class="metric"><span>Сеть (приём)</span><b id="mNet">—</b><i class="muted small">&nbsp;</i></div>
+        </div>
+
+        <div class="grid-mon">
+          <div class="card">
+            <div class="card-title">Ресурсы в реальном времени
+              <span class="legend"><i class="lg blue"></i>CPU системы <i class="lg green"></i>CPU 1С (% ядра) <i class="lg orange"></i>Диск</span>
+            </div>
+            <canvas id="liveChart" height="260"></canvas>
+          </div>
+          <div class="col">
+            <div class="card log-card">
+              <div class="card-title">Журнал событий</div>
+              <ul class="log" id="eventLog"></ul>
+            </div>
+            <div class="card">
+              <div class="card-title">Самые активные процессы</div>
+              <table class="tbl" id="topTable"><tbody></tbody></table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===================== RESULTS ===================== -->
+      <section class="view" id="view-results">
+        <div id="resultsEmpty" class="empty">
+          <div class="empty-ico">✚</div>
+          <h2>Результатов пока нет</h2>
+          <p class="muted">Запустите диагностику на вкладке «Диагностика».</p>
+        </div>
+        <div id="resultsBody" class="hidden">
+          <div class="res-head">
+            <div class="score-card card">
+              <svg viewBox="0 0 120 120" class="ring">
+                <circle cx="60" cy="60" r="52" class="ring-bg"/>
+                <circle cx="60" cy="60" r="52" class="ring-fg" id="scoreRing"/>
+              </svg>
+              <div class="score-txt"><b id="scoreVal">0</b><span id="gradeVal"></span></div>
+            </div>
+            <div class="kpis">
+              <div class="kpi card"><span>Время запуска</span><b id="kTotal">—</b><i id="kCompare" class="small"></i></div>
+              <div class="kpi card"><span>Старт платформы</span><b id="kWindow">—</b><i class="small muted">до появления окна</i></div>
+              <div class="kpi card"><span>Загрузка конфигурации</span><b id="kLoad">—</b><i class="small muted">от окна до готовности</i></div>
+              <div class="kpi card"><span>Найдено проблем</span><b id="kProblems">—</b><i class="small muted" id="kProblemsSub"></i></div>
+            </div>
+          </div>
+
+          <div class="card" id="timelineCard">
+            <div class="card-title">Этапы запуска <span class="muted small" id="resBaseName"></span></div>
+            <div class="timeline" id="timeline"></div>
+            <canvas id="resChart" height="170"></canvas>
+          </div>
+
+          <div class="action-bar card">
+            <div>
+              <div class="card-title" style="margin:0">Решения по ускорению</div>
+              <div class="muted small" id="fixSummary"></div>
+            </div>
+            <div class="row">
+              <button class="btn primary" id="applyAllBtn">⚡ Применить рекомендуемые исправления</button>
+              <button class="btn ghost" id="rerunBtn">↻ Повторить замер</button>
+              <button class="btn ghost" id="exportBtn">⇩ Сохранить отчёт</button>
+            </div>
+          </div>
+
+          <div class="filters" id="filters">
+            <button class="chip active" data-f="problems">Проблемы и советы</button>
+            <button class="chip" data-f="all">Все проверки</button>
+            <button class="chip" data-f="ok">В норме</button>
+          </div>
+          <div id="findings"></div>
+
+          <details class="card params" id="paramsBox">
+            <summary class="card-title">Собранные параметры</summary>
+            <div id="paramsBody" class="params-grid"></div>
+          </details>
+        </div>
+      </section>
+
+      <!-- ===================== HISTORY ===================== -->
+      <section class="view" id="view-history">
+        <div class="card">
+          <div class="card-title">Динамика времени запуска
+            <button class="btn ghost small-btn" id="clearHistoryBtn">Очистить историю</button>
+          </div>
+          <canvas id="historyChart" height="200"></canvas>
+        </div>
+        <div class="card">
+          <table class="tbl hist" id="historyTable">
+            <thead><tr><th>Дата</th><th>База</th><th>Платформа</th><th>Режим</th><th>Время запуска</th><th>Оценка</th><th>Исправления</th></tr></thead>
+            <tbody></tbody>
+          </table>
+          <div id="historyEmpty" class="muted hidden" style="padding:16px">История пуста.</div>
+        </div>
+      </section>
+
+      <!-- ===================== ABOUT ===================== -->
+      <section class="view" id="view-about">
+        <div class="card about">
+          <img src="assets/logo.svg" alt="" class="about-logo">
+          <h2>1С-Доктор <span class="muted" id="aboutVersion"></span></h2>
+          <p>Программа для диагностики и ускорения запуска клиентов 1С:Предприятие 8.3 (тонкий и толстый клиент, файловые,
+            клиент-серверные базы и веб-публикации).</p>
+          <h3>Как это работает</h3>
+          <ol>
+            <li>Запускается фоновый монитор (PowerShell/WMI): загрузка CPU, диска, памяти, сети и активность процессов.</li>
+            <li>Запускается выбранная база 1С; отслеживаются появление процесса, окна, диалога авторизации и момент, когда клиент «успокоился» — это и есть готовность к работе.</li>
+            <li>Собираются параметры системы и 1С: платформы, conf.cfg, logcfg.xml, nethasp.ini, ibases.v8i, кэш, антивирус, электропитание, диски, сеть.</li>
+            <li>Анализатор сопоставляет замер и параметры, оценивает каждую проблему и предлагает решение.</li>
+          </ol>
+          <h3>Безопасность исправлений</h3>
+          <ul>
+            <li>Перед изменением conf.cfg создаётся резервная копия <code>conf.cfg.bak-ДАТА</code>.</li>
+            <li>Технологический журнал не удаляется: <code>logcfg.xml</code> переименовывается и может быть возвращён.</li>
+            <li>Очистка кэша удаляет только каталоги кэша конфигураций (GUID), пользовательские настройки сохраняются.</li>
+            <li>Действия, требующие прав администратора, выполняются только после подтверждения в окне UAC.</li>
+          </ul>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div class="modal hidden" id="modal">
+    <div class="modal-box">
+      <div class="modal-title" id="modalTitle"></div>
+      <div class="modal-body" id="modalBody"></div>
+      <div class="modal-actions">
+        <button class="btn ghost" id="modalCancel">Отмена</button>
+        <button class="btn primary" id="modalOk">OK</button>
+      </div>
+    </div>
+  </div>
+  <div class="toasts" id="toasts"></div>
+
+  <script src="api-web.js"></script>
+  <script src="chart.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

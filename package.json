@@ -1,0 +1,63 @@
+{
+  "name": "1c-doktor",
+  "productName": "1C-Doktor",
+  "version": "1.0.0",
+  "description": "1С-Доктор: мониторинг, диагностика и ускорение запуска 1С:Предприятие 8",
+  "main": "src/main/main.js",
+  "author": "1C-Doktor",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/*.test.js",
+    "smoke": "node scripts/smoke.js",
+    "preview": "node scripts/preview-server.js",
+    "dist": "electron-builder --win --x64 --publish never"
+  },
+  "build": {
+    "appId": "by.doktor1c.app",
+    "productName": "1C-Doktor",
+    "copyright": "1C-Doktor",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "requestedExecutionLevel": "asInvoker"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowElevation": true,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "1С-Доктор",
+      "uninstallDisplayName": "1С-Доктор ${version}",
+      "artifactName": "1C-Doktor-Setup-${version}.exe",
+      "installerLanguages": [
+        "ru_RU"
+      ],
+      "language": "1049",
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false
+    }
+  },
+  "devDependencies": {
+    "electron": "^45.6.0",
+    "electron-builder": "^26.18.0"
+  }
+}

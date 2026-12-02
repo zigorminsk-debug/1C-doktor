@@ -1,0 +1,417 @@
+'use strict';
+/**
+ * Движок диагностики: мониторинг → запуск 1С → отслеживание готовности →
+ * сбор параметров → анализ → рекомендации → применение исправлений.
+ * Не зависит от Electron: используется и приложением, и сервером предпросмотра.
+ */
+const { parseIbases, parseLogcfg, normalizeId } = require('../core/parsers');
+const { buildLaunch, pickInstall, defaultClient } = require('../core/launch');
+const { LaunchTracker } = require('../core/tracker');
+const { summarize, compactSeries } = require('../core/measure');
+const { analyze } = require('../core/analyzer');
+
+const ONEC = new Set(['1cv8', '1cv8c', '1cv8s']);
+
+function baseKey(b) {
+  if (b.id) return b.id;
+  const loc = b.type === 'file' ? b.path : b.type === 'server' ? `${b.server}\\${b.ref}` : b.url;
+  return `${b.type}:${loc}`;
+}
+
+class Engine {
+  /**
+   * @param {object} o
+   * @param {object} o.backend  реализация доступа к системе (Windows или демо)
+   * @param {object} o.store    хранилище истории { load(), save(list) }
+   * @param {function} o.emit   отправка событий в интерфейс
+   */
+  constructor(o) {
+    this.backend = o.backend;
+    this.store = o.store;
+    this.results = o.results || null; // { save(result), load(id), remove(id) }
+    this.emit = o.emit || (() => {});
+    this.appVersion = o.appVersion || '0.0.0';
+    this.ignoreNames = o.ignoreNames || [];
+    this.ignorePids = o.ignorePids || [];
+    this.lastDiscover = null;
+    this.lastBases = [];
+    this.session = null;
+    this.lastResult = null;
+  }
+
+  // ------------------------------------------------------------------ discovery
+  async discover() {
+    const d = await this.backend.discover();
+    const bases = [];
+    const seen = new Set();
+    for (const l of d.infobaseLists || []) {
+      if (!l.text) continue;
+      for (const b of parseIbases(l.text, l.kind)) {
+        const k = baseKey(b);
+        if (seen.has(k)) continue;
+        seen.add(k);
+        b.key = k;
+        bases.push(b);
+      }
+    }
+    this.lastDiscover = d;
+    this.lastBases = bases;
+    return {
+      discover: d,
+      bases,
+      defaults: bases.map((b) => {
+        const inst = pickInstall(d.installs, b);
+        return { key: b.key, install: inst ? `${inst.version}|${inst.arch}` : null, client: defaultClient(b, inst) };
+      }),
+    };
+  }
+
+  resolveTarget(opts) {
+    const d = this.lastDiscover || {};
+    let base = null;
+    if (opts.customPath) {
+      base = { id: '', key: 'custom', name: opts.customName || opts.customPath, type: 'file', path: opts.customPath, app: 'Auto', version: '' };
+      if (/^(https?:)\/\//i.test(opts.customPath)) { base.type = 'web'; base.url = opts.customPath; delete base.path; }
+      else if (/^srvr=/i.test(opts.customPath) || /^[^\\/:]+\\[^\\]+$/.test(opts.customPath)) {
+        const m = /^(?:srvr=)?([^\\]+)\\(.+)$/i.exec(opts.customPath);
+        if (m) { base.type = 'server'; base.server = m[1]; base.ref = m[2]; delete base.path; }
+      }
+    } else {
+      base = this.lastBases.find((b) => b.key === opts.baseKey) || null;
+    }
+    let install = null;
+    if (opts.install) {
+      const [ver, arch] = String(opts.install).split('|');
+      install = (d.installs || []).find((i) => i.version === ver && (!arch || i.arch === arch)) || null;
+    }
+    if (!install) install = pickInstall(d.installs, base);
+    const client = opts.client || defaultClient(base, install);
+    return { base, install, client };
+  }
+
+  // ------------------------------------------------------------------ diagnostics
+  async startDiagnostics(opts) {
+    if (this.session && !this.session.finished) throw new Error('Диагностика уже выполняется');
+    if (!this.lastDiscover) await this.discover();
+    const { base, install, client } = this.resolveTarget(opts);
+    if (!base) throw new Error('Выберите информационную базу');
+    if (!install) throw new Error('Не найдена установленная платформа 1С:Предприятие 8');
+    const cmd = buildLaunch({ install, base, client, user: opts.user, password: opts.password });
+    const s = {
+      id: 'r' + Date.now(),
+      startedAt: Date.now(),
+      opts: Object.assign({}, opts, { password: undefined }),
+      base, install, client, cmd,
+      samples: [],
+      tracker: null,
+      finished: false,
+      cancelled: false,
+      monitor: null,
+    };
+    this.session = s;
+    this.run(s).catch((err) => {
+      s.finished = true;
+      try { if (s.monitor) s.monitor.stop(); } catch (e) { /* ignore */ }
+      this.emit({ type: 'error', message: err.message || String(err) });
+    });
+    return { id: s.id, command: `"${cmd.exe}" ${cmd.display}` };
+  }
+
+  stage(name, label) { this.emit({ type: 'stage', stage: name, label, t: Date.now() }); }
+  log(text, level) { this.emit({ type: 'log', text, level: level || 'info', t: Date.now() }); }
+
+  async run(s) {
+    const timeoutMs = Math.max(30, Number(s.opts.timeoutSec) || 240) * 1000;
+    this.stage('monitor', 'Запуск мониторинга ресурсов');
+    this.log('Запуск монитора производительности…');
+
+    let resolveFirst;
+    const firstSample = new Promise((r) => { resolveFirst = r; });
+    let doneResolve;
+    const done = new Promise((r) => { doneResolve = r; });
+    let tailLeft = 2;
+
+    let monitorDied = false;
+    s.monitor = this.backend.startMonitor((sample) => {
+      if (s.finished || monitorDied) return;
+      s.samples.push(sample);
+      resolveFirst(sample);
+      this.emit({ type: 'sample', sample: this.uiSample(sample, s) });
+      if (s.tracker) {
+        if (!s.tracker.done) {
+          const evs = s.tracker.add(sample);
+          for (const ev of evs) this.onTrackerEvent(ev, s);
+        } else if (tailLeft-- <= 0) {
+          doneResolve();
+        }
+      }
+    }, () => {
+      // монитор завершился раньше времени
+      if (s.finished) return;
+      monitorDied = true;
+      if (s.tracker && !s.tracker.done) {
+        this.log('Монитор производительности неожиданно завершился', 'warn');
+        for (const ev of s.tracker.markReady(Date.now())) this.onTrackerEvent(ev, s);
+      }
+      doneResolve();
+    });
+
+    const first = await Promise.race([firstSample, delay(25000).then(() => null)]);
+    if (s.cancelled) return this.finishCancelled(s);
+    if (!first) throw new Error('Монитор производительности не запустился (PowerShell недоступен?)');
+    this.log('Мониторинг включён. Сбор фоновых показателей…');
+    this.stage('baseline', 'Измерение фоновой нагрузки');
+    await this.waitSamples(s, 3, 8000);
+    if (s.cancelled) return this.finishCancelled(s);
+
+    const last = s.samples[s.samples.length - 1] || {};
+    const pre = (last.procs || []).filter((p) => ONEC.has(String(p.name).toLowerCase()));
+    s.preRunning = pre.map((p) => p.pid);
+    if (pre.length) this.log(`Уже запущено процессов 1С: ${pre.length} — они не учитываются в замере`, 'warn');
+    const baseNet = s.samples.map((x) => x.netRx || 0);
+    const baselineNet = baseNet.length ? baseNet.reduce((a, b) => a + b, 0) / baseNet.length : 0;
+
+    this.stage('launch', 'Запуск 1С:Предприятие');
+    this.log(`Команда: "${s.cmd.exe}" ${s.cmd.display}`);
+    const launchAt = Date.now();
+    const remote = s.base.type !== 'file' || /^\\\\/.test(s.base.path || '');
+    s.tracker = new LaunchTracker({ knownPids: s.preRunning, launchAt, remote, baselineNet, timeoutMs });
+    try {
+      const pr = await this.backend.launch(s.cmd);
+      s.launchedPid = pr && pr.pid;
+    } catch (e) {
+      throw new Error('Не удалось запустить 1С: ' + e.message);
+    }
+    this.emit({ type: 'launched', t: launchAt });
+    this.stage('waiting', 'Ожидание загрузки 1С');
+
+    await done;
+    if (s.monitor) s.monitor.stop();
+    if (s.cancelled && s.tracker.status === 'cancelled') return this.finishCancelled(s);
+
+    const tr = s.tracker.result();
+    if (s.opts.closeAfter && tr.mainPid && ['ready', 'manual', 'timeout'].includes(tr.status)) {
+      this.log('Закрытие окна 1С…');
+      try { await this.backend.closeWindow(tr.mainPid); } catch (e) { /* ignore */ }
+    }
+
+    this.stage('collect', 'Сбор и проверка параметров системы и 1С');
+    this.log('Проверка системы, дисков, антивируса, платформы, кэша и информационной базы…');
+    const collect = await this.collect(s.base);
+
+    this.stage('analyze', 'Анализ и подбор решений');
+    const stats = summarize(s.samples, tr, { knownPids: s.preRunning, ignoreNames: this.ignoreNames, ignorePids: this.ignorePids.concat(s.monitor && s.monitor.pid ? [s.monitor.pid] : []) });
+    const measurement = Object.assign({}, tr, { stats, series: compactSeries(s.samples) });
+    const result = this.buildResult(s, collect, measurement);
+    s.finished = true;
+    this.lastResult = result;
+    this.saveHistory(result);
+    this.emit({ type: 'done', result });
+  }
+
+  async checkOnly(opts) {
+    if (!this.lastDiscover) await this.discover();
+    const { base, install, client } = this.resolveTarget(opts || {});
+    this.stage('collect', 'Сбор и проверка параметров системы и 1С');
+    const collect = await this.collect(base);
+    this.stage('analyze', 'Анализ и подбор решений');
+    const s = { id: 'c' + Date.now(), startedAt: Date.now(), base, install, client, preRunning: [] };
+    const result = this.buildResult(s, collect, null);
+    this.lastResult = result;
+    this.saveHistory(result);
+    return result;
+  }
+
+  async collect(base) {
+    const d = this.lastDiscover || {};
+    const list = [];
+    if (base) list.push(Object.assign({}, base, { full: true }));
+    for (const b of this.lastBases) {
+      if (base && b.key === base.key) continue;
+      if (b.type === 'file') list.push(Object.assign({}, b, { full: false }));
+      if (list.length > 40) break;
+    }
+    const techLogDirs = [];
+    for (const f of d.logcfg || []) {
+      const p = parseLogcfg(f.text || '');
+      for (const l of p.logs) if (l.location && !techLogDirs.includes(l.location)) techLogDirs.push(l.location);
+    }
+    return this.backend.collect({
+      bases: list.map((b) => ({ id: b.id || '', name: b.name, type: b.type, path: b.path, server: b.server, ref: b.ref, url: b.url, full: !!b.full })),
+      techLogDirs,
+    });
+  }
+
+  buildResult(s, collect, measurement) {
+    const d = this.lastDiscover || {};
+    const context = { base: s.base, install: s.install, client: s.client, preRunning: s.preRunning };
+    const analysis = analyze({ discover: d, collect, measurement, context, bases: this.lastBases });
+    return {
+      id: s.id,
+      mode: measurement ? 'launch' : 'check',
+      startedAt: s.startedAt,
+      finishedAt: Date.now(),
+      appVersion: this.appVersion,
+      context: { base: s.base, install: s.install ? { version: s.install.version, arch: s.install.arch } : null, client: s.client },
+      discover: d,
+      collect,
+      measurement,
+      analysis,
+      fixes: [],
+    };
+  }
+
+  uiSample(sample, s) {
+    let c1 = 0, ws = 0;
+    const known = new Set(s.preRunning || []);
+    for (const p of sample.procs || []) {
+      if (!ONEC.has(String(p.name).toLowerCase()) || known.has(p.pid)) continue;
+      c1 += p.cpuCore || 0;
+      ws += p.ws || 0;
+    }
+    return {
+      t: sample.t, cpu: sample.cpu || 0, disk: sample.diskBusy || 0, net: sample.netRx || 0,
+      freeMem: sample.freeMemMB, totalMem: sample.totalMemMB, c1: Math.round(c1 * 10) / 10, ws,
+      top: (sample.top || []).slice(0, 4),
+    };
+  }
+
+  onTrackerEvent(ev, s) {
+    const msgs = {
+      process: `Процесс ${ev.name}.exe запущен (PID ${ev.pid})`,
+      process_extra: `Дополнительный процесс ${ev.name}.exe (PID ${ev.pid})`,
+      window: 'Появилось окно 1С',
+      title: `Заголовок окна: «${ev.title}»`,
+      login: 'Ожидание ввода пользователя и пароля (время не учитывается)',
+      login_done: 'Авторизация выполнена',
+      dialog: `Диалог: «${ev.title}»`,
+      process_exit: 'Процесс 1С завершился',
+      ready: '1С готова к работе',
+      manual: 'Готовность отмечена вручную',
+      timeout: 'Превышено время ожидания',
+      exited: 'Запуск прерван: процесс 1С завершился',
+      not_started: 'Процесс 1С не появился',
+      cancelled: 'Диагностика отменена',
+    };
+    this.emit({ type: 'event', event: ev, text: msgs[ev.type] || ev.type });
+  }
+
+  async waitSamples(s, n, maxMs) {
+    const start = s.samples.length;
+    const t0 = Date.now();
+    while (s.samples.length - start < n && Date.now() - t0 < maxMs && !s.cancelled) await delay(150);
+  }
+
+  markReady() {
+    const s = this.session;
+    if (!s || !s.tracker || s.tracker.done) return false;
+    for (const ev of s.tracker.markReady(Date.now())) this.onTrackerEvent(ev, s);
+    return true;
+  }
+
+  cancel() {
+    const s = this.session;
+    if (!s || s.finished) return false;
+    s.cancelled = true;
+    if (s.tracker && !s.tracker.done) for (const ev of s.tracker.cancel(Date.now())) this.onTrackerEvent(ev, s);
+    if (!s.tracker) this.finishCancelled(s);
+    return true;
+  }
+
+  finishCancelled(s) {
+    if (s.finished) return;
+    s.finished = true;
+    try { if (s.monitor) s.monitor.stop(); } catch (e) { /* ignore */ }
+    this.emit({ type: 'cancelled' });
+  }
+
+  // ------------------------------------------------------------------ fixes
+  async applyFixes(items) {
+    const d = this.lastDiscover || {};
+    const plain = items.filter((i) => !i.admin || d.isAdmin);
+    const elevated = items.filter((i) => i.admin && !d.isAdmin);
+    const results = [];
+    const strip = (i) => ({ id: i.id, action: i.action, params: i.params });
+    if (plain.length) results.push(...(await this.backend.fix(plain.map(strip), false)));
+    if (elevated.length) {
+      try {
+        results.push(...(await this.backend.fix(elevated.map(strip), true)));
+      } catch (e) {
+        for (const i of elevated) results.push({ id: i.id, action: i.action, ok: false, error: e.message });
+      }
+    }
+    const byId = new Map(items.map((i) => [i.id, i]));
+    const out = results.map((r) => {
+      let err = r.error;
+      if (err && /1C_RUNNING/.test(err)) err = 'Закройте все окна 1С и повторите';
+      return Object.assign({}, r, { error: err, label: (byId.get(r.id) || {}).label, at: Date.now() });
+    });
+    if (this.lastResult) {
+      this.lastResult.fixes = (this.lastResult.fixes || []).concat(out);
+      this.updateHistoryFixes(this.lastResult);
+    }
+    return out;
+  }
+
+  // ------------------------------------------------------------------ history
+  historyEntry(r) {
+    const m = r.measurement;
+    return {
+      id: r.id,
+      mode: r.mode,
+      date: r.finishedAt,
+      base: r.context.base ? r.context.base.name : '—',
+      baseKey: r.context.base ? r.context.base.key : null,
+      platform: r.context.install ? `${r.context.install.version} ${r.context.install.arch}` : '',
+      client: r.context.client,
+      status: m ? m.status : null,
+      cleanMs: m ? m.cleanMs : null,
+      firstWindowMs: m ? m.firstWindowMs : null,
+      score: r.analysis.score,
+      grade: r.analysis.grade,
+      counts: r.analysis.counts,
+      fixes: (r.fixes || []).filter((f) => f.ok).map((f) => f.label || f.action),
+    };
+  }
+
+  saveHistory(r) {
+    try {
+      const list = this.store.load();
+      list.unshift(this.historyEntry(r));
+      const keep = list.slice(0, 200);
+      this.store.save(keep);
+      if (this.results) {
+        this.results.save(r);
+        for (const old of list.slice(30)) this.results.remove(old.id);
+      }
+    } catch (e) { /* ignore */ }
+  }
+
+  updateHistoryFixes(r) {
+    try {
+      const list = this.store.load();
+      const i = list.findIndex((x) => x.id === r.id);
+      if (i >= 0) { list[i] = this.historyEntry(r); this.store.save(list); }
+      if (this.results) this.results.save(r);
+    } catch (e) { /* ignore */ }
+  }
+
+  getResult(id) {
+    if (this.lastResult && this.lastResult.id === id) return this.lastResult;
+    if (!this.results) return null;
+    const r = this.results.load(id);
+    if (r) this.lastResult = r;
+    return r;
+  }
+
+  getHistory() { try { return this.store.load(); } catch (e) { return []; } }
+  clearHistory() {
+    if (this.results) for (const h of this.getHistory()) this.results.remove(h.id);
+    this.store.save([]);
+    return true;
+  }
+}
+
+function delay(ms) { return new Promise((r) => setTimeout(r, ms)); }
+
+module.exports = { Engine, normalizeId };
