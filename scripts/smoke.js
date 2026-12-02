@@ -12,7 +12,11 @@ const backend = require('../src/main/backend-win');
 const { Engine } = require('../src/main/engine');
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'doktor smoke тест-'));
-const step = (name) => console.log('\n=== ' + name);
+const gha = !!process.env.GITHUB_ACTIONS;
+const enc = (t) => String(t).replace(/%/g, '%25').replace(/\r/g, '').replace(/\n/g, '%0A').slice(0, 3500);
+let current = '';
+const step = (name) => { current = name; console.log('\n=== ' + name); };
+const notice = (text) => { console.log(text); if (gha) console.log(`::notice title=${enc(current)}::${enc(text)}`); };
 
 (async () => {
   step('discover.ps1');
@@ -20,7 +24,7 @@ const step = (name) => console.log('\n=== ' + name);
   assert.ok(Array.isArray(d.installs), 'installs должен быть массивом');
   assert.strictEqual(typeof d.isAdmin, 'boolean');
   assert.ok(d.paths && d.paths.appData, 'paths.appData');
-  console.log(`installs=${d.installs.length} lists=${(d.infobaseLists || []).length} admin=${d.isAdmin}`);
+  notice(`installs=${d.installs.length} lists=${(d.infobaseLists || []).length} admin=${d.isAdmin}`);
 
   step('collect.ps1 (тестовые базы)');
   const fileBase = path.join(tmp, 'База');
@@ -44,7 +48,7 @@ const step = (name) => console.log('\n=== ' + name);
   const sb = c.bases.find((b) => b.id === 'b');
   assert.strictEqual(sb.host, 'localhost');
   assert.strictEqual(sb.port, 1541);
-  console.log(JSON.stringify({ os: c.os, cpu: c.cpu, power: c.power, disks: c.disks, av: c.antivirus, durationMs: c.durationMs, errors: c.errors }, null, 1));
+  notice(JSON.stringify({ os: c.os, cpu: c.cpu, power: c.power, disks: c.disks, av: c.antivirus, bases: c.bases, durationMs: c.durationMs, errors: c.errors }));
 
   step('monitor.ps1');
   const samples = await new Promise((resolve, reject) => {
@@ -58,7 +62,7 @@ const step = (name) => console.log('\n=== ' + name);
     assert.ok(Array.isArray(s.procs), 'procs');
     assert.ok(Array.isArray(s.top), 'top');
   }
-  console.log(JSON.stringify(samples[samples.length - 1]));
+  notice(JSON.stringify(samples[samples.length - 1]).slice(0, 1500));
 
   step('fix.ps1 (на тестовых файлах)');
   const conf = path.join(tmp, 'conf', 'conf.cfg');
@@ -74,7 +78,7 @@ const step = (name) => console.log('\n=== ' + name);
       { id: '4', action: 'unknown_action', params: {} },
     ],
   }, 120000);
-  console.log(JSON.stringify(res));
+  notice(JSON.stringify(res));
   assert.ok(res.find((r) => r.id === '1').ok, 'set_conf');
   const txt = fs.readFileSync(conf, 'utf8');
   assert.ok(/^\ufeff/.test(txt), 'BOM сохранён');
@@ -92,7 +96,7 @@ const step = (name) => console.log('\n=== ' + name);
     await backend.launch({ exe: pwsh, args: `-NoProfile -Command "[Environment]::CommandLine | Out-File -Encoding utf8 '${out}'"` });
     for (let i = 0; i < 60 && !fs.existsSync(out); i++) await new Promise((r) => setTimeout(r, 500));
     const cl = fs.readFileSync(out, 'utf8').replace(/^\ufeff/, '').trim();
-    console.log(cl);
+    notice(cl);
     assert.ok(cl.startsWith(`"${pwsh}"`), 'argv0 в кавычках');
   } else {
     console.log('pwsh не найден — пропуск');
@@ -103,11 +107,11 @@ const step = (name) => console.log('\n=== ' + name);
   const disc = await engine.discover();
   const r = await engine.checkOnly({ baseKey: disc.bases[0] && disc.bases[0].key });
   assert.ok(typeof r.analysis.score === 'number');
-  console.log(`score=${r.analysis.score} findings=${r.analysis.findings.length}`);
-  for (const f of r.analysis.findings) console.log(`  [${f.severity}] ${f.title}`);
+  notice(`score=${r.analysis.score} findings=${r.analysis.findings.length}\n` + r.analysis.findings.map((f) => `[${f.severity}] ${f.title}`).join('\n'));
 
   console.log('\nSMOKE OK');
 })().catch((e) => {
   console.error('SMOKE FAILED:', e && e.stack ? e.stack : e);
+  if (gha) console.log(`::error title=SMOKE FAILED (${enc(current)})::${enc(e && e.stack ? e.stack : e)}`);
   process.exit(1);
 });
