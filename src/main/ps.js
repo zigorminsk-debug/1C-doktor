@@ -129,6 +129,31 @@ function stream(name, args, onLine, onExit) {
   return child;
 }
 
+/**
+ * Запуск программы через Start-Process (ShellExecute корректно обрабатывает пути с пробелами
+ * и кириллицей, строка аргументов передаётся как есть). Возвращает PID и точное время старта.
+ */
+function startProcess(exe, args, cwd) {
+  const cmd = [
+    '$ErrorActionPreference = "Stop"',
+    `$p = Start-Process -FilePath ${psQuote(exe)}` + (args ? ` -ArgumentList ${psQuote(args)}` : '') + (cwd ? ` -WorkingDirectory ${psQuote(cwd)}` : '') + ' -PassThru',
+    '$st = 0; try { $st = ([DateTimeOffset]$p.StartTime).ToUnixTimeMilliseconds() } catch {}',
+    '[Console]::Out.WriteLine(("PID:{0}|{1}" -f $p.Id, $st))',
+  ].join('; ');
+  return new Promise((resolve, reject) => {
+    const child = spawn(PS_EXE, [...baseArgs(), '-EncodedCommand', encode(cmd)], { windowsHide: true });
+    let out = '', err = '';
+    child.stdout.on('data', (d) => { out += d.toString('utf8'); });
+    child.stderr.on('data', (d) => { err += d.toString('utf8'); });
+    child.on('error', reject);
+    child.on('close', () => {
+      const m = /PID:(\d+)\|(\d+)/.exec(out);
+      if (m) resolve({ pid: Number(m[1]), startedAt: Number(m[2]) || null });
+      else reject(new Error((err || out || 'не удалось запустить процесс').trim().slice(0, 500)));
+    });
+  });
+}
+
 /** Мягкое закрытие окна процесса */
 function closeProcessWindow(pid) {
   const cmd = `$p = Get-Process -Id ${Number(pid)} -ErrorAction SilentlyContinue; if ($p) { [void]$p.CloseMainWindow() }`;
@@ -139,4 +164,4 @@ function closeProcessWindow(pid) {
   });
 }
 
-module.exports = { run, runJson, runJsonElevated, stream, closeProcessWindow, PS_EXE, WORK_DIR };
+module.exports = { run, runJson, runJsonElevated, stream, closeProcessWindow, startProcess, PS_EXE, WORK_DIR };

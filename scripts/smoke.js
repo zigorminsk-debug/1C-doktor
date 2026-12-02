@@ -89,17 +89,20 @@ const notice = (text) => { console.log(text); if (gha) console.log(`::notice tit
   assert.ok(res.find((r) => r.id === '3').ok, 'clean_temp');
   assert.strictEqual(res.find((r) => r.id === '4').ok, false, 'неизвестное действие -> ошибка');
 
-  step('launch: verbatim-аргументы и путь с пробелами');
+  step('launch: Start-Process, путь с пробелами и кириллицей');
   const pwsh = ['C:\\Program Files\\PowerShell\\7\\pwsh.exe'].find((p) => fs.existsSync(p));
   if (pwsh) {
     const out = path.join(tmp, 'cl.txt');
-    await backend.launch({ exe: pwsh, args: `-NoProfile -Command "[Environment]::CommandLine | Out-File -Encoding utf8 '${out}'"` });
+    const t0 = Date.now();
+    const pr = await backend.launch({ exe: pwsh, args: `-NoProfile -Command "[Environment]::CommandLine | Out-File -Encoding utf8 '${out}'"` });
+    notice(`pid=${pr.pid} startedAt-t0=${pr.startedAt - t0}ms`);
+    assert.ok(pr.pid > 0, 'pid');
     for (let i = 0; i < 60 && !fs.existsSync(out); i++) await new Promise((r) => setTimeout(r, 500));
     const cl = fs.readFileSync(out, 'utf8').replace(/^\ufeff/, '').trim();
     notice(cl);
-    assert.ok(cl.startsWith(`"${pwsh}"`), 'argv0 в кавычках');
+    assert.ok(cl.includes('Out-File'), 'аргументы переданы');
   } else {
-    console.log('pwsh не найден — пропуск');
+    notice('pwsh не найден — пропуск');
   }
 
   step('Engine.checkOnly (реальные данные)');

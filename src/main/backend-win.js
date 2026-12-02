@@ -1,30 +1,10 @@
 'use strict';
 /** Доступ к системе Windows через PowerShell и запуск клиента 1С */
-const { spawn } = require('child_process');
 const path = require('path');
 const ps = require('./ps');
 
 function launch(cmd) {
-  return new Promise((resolve, reject) => {
-    let child;
-    try {
-      child = spawn(cmd.exe, [cmd.args], {
-        argv0: `"${cmd.exe}"`,
-        windowsVerbatimArguments: true,
-        detached: true,
-        stdio: 'ignore',
-        cwd: path.dirname(cmd.exe),
-      });
-    } catch (e) {
-      reject(e);
-      return;
-    }
-    child.once('error', reject);
-    child.once('spawn', () => {
-      child.unref();
-      resolve({ pid: child.pid });
-    });
-  });
+  return ps.startProcess(cmd.exe, cmd.args, path.dirname(cmd.exe));
 }
 
 module.exports = {

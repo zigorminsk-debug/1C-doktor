@@ -173,14 +173,22 @@ class Engine {
 
     this.stage('launch', 'Запуск 1С:Предприятие');
     this.log(`Команда: "${s.cmd.exe}" ${s.cmd.display}`);
-    const launchAt = Date.now();
+    const requestAt = Date.now();
     const remote = s.base.type !== 'file' || /^\\\\/.test(s.base.path || '');
-    s.tracker = new LaunchTracker({ knownPids: s.preRunning, launchAt, remote, baselineNet, timeoutMs });
+    let pr;
     try {
-      const pr = await this.backend.launch(s.cmd);
-      s.launchedPid = pr && pr.pid;
+      pr = await this.backend.launch(s.cmd);
     } catch (e) {
       throw new Error('Не удалось запустить 1С: ' + e.message);
+    }
+    s.launchedPid = pr && pr.pid;
+    // точка отсчёта — фактический старт процесса (если известен), иначе момент команды
+    let launchAt = requestAt;
+    if (pr && pr.startedAt && pr.startedAt >= requestAt - 2000 && pr.startedAt <= Date.now() + 1000) launchAt = pr.startedAt;
+    s.tracker = new LaunchTracker({ knownPids: s.preRunning, launchAt, remote, baselineNet, timeoutMs });
+    // замеры, пришедшие во время запуска, передаём трекеру
+    for (const smp of s.samples.filter((x) => x.t >= launchAt)) {
+      for (const ev of s.tracker.add(smp)) this.onTrackerEvent(ev, s);
     }
     this.emit({ type: 'launched', t: launchAt });
     this.stage('waiting', 'Ожидание загрузки 1С');
