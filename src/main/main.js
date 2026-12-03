@@ -7,7 +7,9 @@ const { createStore, createResultStore } = require('./store');
 const { buildReport } = require('../core/report');
 
 const isWindows = process.platform === 'win32';
-const demo = !isWindows || process.argv.includes('--demo') || process.env.DOKTOR_DEMO === '1';
+const screenshotsDir = process.env.DOKTOR_SCREENSHOTS || null;
+const demo = !isWindows || !!screenshotsDir || process.argv.includes('--demo') || process.env.DOKTOR_DEMO === '1';
+if (screenshotsDir) app.setPath('userData', path.join(require('os').tmpdir(), '1c-doktor-shots-' + Date.now()));
 
 let win = null;
 let engine = null;
@@ -54,6 +56,14 @@ function createWindow() {
   Menu.setApplicationMenu(null);
   win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
   win.once('ready-to-show', () => win.show());
+  if (screenshotsDir) {
+    win.setSize(1440, 960);
+    win.webContents.once('did-finish-load', () => {
+      require('./screenshots').run(win, screenshotsDir)
+        .then(() => app.exit(0))
+        .catch((e) => { console.error(e); app.exit(1); });
+    });
+  }
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:/i.test(url)) shell.openExternal(url);
     return { action: 'deny' };

@@ -1,0 +1,49 @@
+name: Update screenshots
+
+# Перерисовывает скриншоты интерфейса для README (демо-режим, Electron + Xvfb)
+# при изменении интерфейса и коммитит их в docs/screenshots.
+
+on:
+  push:
+    branches: ['**']
+    paths:
+      - 'src/renderer/**'
+      - 'src/main/screenshots.js'
+      - '.github/workflows/screenshots.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: screenshots-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  screenshots:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - name: System packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb fonts-noto-color-emoji fonts-noto-core fonts-dejavu-core libgbm1 libnss3 libasound2t64 >/dev/null
+      - run: npm ci
+      - name: Capture
+        run: |
+          rm -rf docs/screenshots
+          DOKTOR_SCREENSHOTS=docs/screenshots xvfb-run -a -s "-screen 0 1600x1100x24" npx electron . --no-sandbox --force-device-scale-factor=1
+          ls -la docs/screenshots
+      - name: Commit
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/screenshots
+          if git diff --cached --quiet; then echo "no changes"; exit 0; fi
+          git commit -m "docs: обновлены скриншоты интерфейса [skip release]"
+          git pull --rebase origin "${GITHUB_REF_NAME}"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
