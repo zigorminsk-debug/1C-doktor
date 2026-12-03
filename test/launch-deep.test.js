@@ -139,3 +139,22 @@ test('оставшийся временный logcfg.xml удаляется пр
   assert.strictEqual(seen[0].action, 'techlog_off');
   assert.strictEqual(r.discover.logcfg.length, 0);
 });
+
+test('чистый запуск: первый запуск с /ClearCache, сравнение с запуском с кэшем', { timeout: 90000 }, async () => {
+  const backend = new DemoBackend({ speed: 5 });
+  const cmds = [];
+  const orig = backend.launch.bind(backend);
+  backend.launch = async (cmd) => { cmds.push(cmd.args); return orig(cmd); };
+  const engine = new Engine({ backend, store: memStore(), appVersion: 't' });
+  const d = await engine.discover();
+  const buh = d.bases.find((b) => b.type === 'file' && !b.path.startsWith('\\\\'));
+  const result = await new Promise((resolve, reject) => {
+    engine.emit = (ev) => { if (ev.type === 'done') resolve(ev.result); if (ev.type === 'error') reject(new Error(ev.message)); };
+    engine.startDiagnostics({ baseKey: buh.key, runs: 2, cleanStart: true }).catch(reject);
+  });
+  assert.strictEqual(cmds.length, 2);
+  assert.match(cmds[0], /\/ClearCache/);
+  assert.doesNotMatch(cmds[1], /\/ClearCache/);
+  assert.strictEqual(result.measurement.cleanStart, true);
+  assert.ok(result.analysis.findings.some((f) => f.id === 'launch.cache_rebuild' || f.id === 'launch.cache_ok'));
+});

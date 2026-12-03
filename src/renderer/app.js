@@ -189,6 +189,7 @@
       closeAfter: $('#closeAfter').checked,
       runs: Number($('#runs').value) || 1,
       techlog: $('#techlog').checked,
+      cleanStart: $('#cleanStart').checked,
     };
     if (key === '__custom') {
       opts.customPath = $('#customPath').value.trim();

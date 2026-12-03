@@ -118,6 +118,7 @@ class Engine {
       startedAt: Date.now(),
       opts: Object.assign({}, opts, { password: undefined }),
       base, install, client, cmd,
+      cmdClean: opts.cleanStart ? buildLaunch({ install, base, client, user: opts.user, password: opts.password, extraArgs: '/ClearCache' }) : null,
       samples: [],
       tracker: null,
       finished: false,
@@ -243,14 +244,15 @@ class Engine {
           if (s.cancelled) break;
         }
         this.stage('launch', runsWanted > 1 ? `Запуск 1С:Предприятие (${i + 1} из ${runsWanted})` : 'Запуск 1С:Предприятие');
-        if (i === 0) this.log(`Команда: "${s.cmd.exe}" ${s.cmd.display}`);
+        const cmd = i === 0 && s.cmdClean ? s.cmdClean : s.cmd;
+        if (i === 0) this.log(`Команда: "${cmd.exe}" ${cmd.display}` + (s.cmdClean ? ' — первый запуск без кэша конфигурации (/ClearCache)' : ''));
         else this.log(`Запуск ${i + 1} из ${runsWanted}${i === 1 ? ' (повторный, «тёплый»: файлы уже в памяти Windows)' : ''}`);
         tailLeft = 2;
         done = new Promise((r) => { doneResolve = r; });
         const requestAt = Date.now();
         let pr;
         try {
-          pr = await this.backend.launch(s.cmd);
+          pr = await this.backend.launch(cmd);
         } catch (e) {
           if (i === 0) throw new Error('Не удалось запустить 1С: ' + e.message);
           this.log('Не удалось запустить 1С повторно: ' + e.message, 'warn');
@@ -317,6 +319,7 @@ class Engine {
       measurement.runs = done2.map((r, k) => ({ n: k + 1, status: r.tr.status, launchAt: r.tr.launchAt, firstWindowMs: r.tr.firstWindowMs, readyMs: r.tr.readyMs, cleanMs: r.tr.cleanMs, userWaitMs: r.tr.userWaitMs, hungMs: r.tr.hungMs, diskReadBytes: r.stats.disk.readBytes, onecIoReadBytes: r.stats.onec.ioReadBytes }));
       measurement.runsWanted = runsWanted;
     }
+    if (s.cmdClean) measurement.cleanStart = true;
     if (s.techlog) measurement.techlog = { status: s.techlog.status, error: s.techlog.error || null, summary: s.techlog.summary || null, file: s.techlog.file || null };
     const result = this.buildResult(s, collect, measurement);
     s.finished = true;

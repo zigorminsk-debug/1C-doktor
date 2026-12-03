@@ -207,9 +207,10 @@ class DemoBackend {
     return { pid: 99999, stop() { alive = false; clearInterval(timer); } };
   }
 
-  async launch() {
+  async launch(cmd) {
     const plan = this.plan();
     if (this.warm) { plan.windowAt *= 0.7; plan.readyAt *= 0.75; }
+    if (cmd && /\/ClearCache/.test(cmd.args || '')) plan.readyAt += 6500 / this.speed;
     this.launchState = { at: Date.now(), pid: 10000 + Math.floor(Math.random() * 5000), plan, io: 0, ws: 30e6, closed: false };
     return { pid: this.launchState.pid };
   }

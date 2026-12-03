@@ -209,8 +209,18 @@ function analyzeLaunchDeep(m, st, c, selBase, add, param) {
     const cold = runs[0];
     const warm = runs.slice(1).map((r) => r.cleanMs).sort((a, b) => a - b);
     const warmMed = warm[Math.floor((warm.length - 1) / 2)];
-    param('Замер запуска', 'Холодный / тёплый запуск', `${secs(cold.cleanMs)} / ${secs(warmMed)}`);
-    if (cold.cleanMs - warmMed >= 4000 && cold.cleanMs >= warmMed * 1.5) {
+    param('Замер запуска', m.cleanStart ? 'Без кэша / с кэшем' : 'Холодный / тёплый запуск', `${secs(cold.cleanMs)} / ${secs(warmMed)}`);
+    if (m.cleanStart) {
+      const diff = cold.cleanMs - warmMed;
+      if (diff >= 3000) {
+        add({ id: 'launch.cache_rebuild', category: 'cache', severity: 'info', impact: diff >= 10000 ? 'high' : 'medium',
+          title: `Без кэша конфигурации 1С запускается на ${secs(diff)} дольше`,
+          details: `Первый запуск выполнен с очисткой кэша (/ClearCache): ${secs(cold.cleanMs)}, повторные с кэшем: ${secs(warmMed)}. Столько же пользователь ждёт каждый раз, когда кэш теряется: после очистки профиля, программ-«чистильщиков», при перемещаемом профиле или новом рабочем месте.`,
+          recommendation: 'Не очищайте кэш 1С без необходимости (исключите %LOCALAPPDATA%\\1C и %APPDATA%\\1C из программ очистки и перемещаемого профиля), держите его на SSD. Если разница большая и в серверной базе — проверьте скорость сети до сервера: кэш загружается с сервера.' });
+      } else {
+        add({ id: 'launch.cache_ok', category: 'cache', severity: 'ok', title: `Кэш конфигурации почти не влияет на запуск (${secs(Math.max(0, diff))})` });
+      }
+    } else if (cold.cleanMs - warmMed >= 4000 && cold.cleanMs >= warmMed * 1.5) {
       add({ id: 'launch.cold_slow', category: 'launch', severity: 'warning', impact: 'medium',
         title: `Первый запуск на ${secs(cold.cleanMs - warmMed)} дольше повторных`,
         details: `Холодный запуск: ${secs(cold.cleanMs)}, повторные: ${secs(warmMed)}. При первом запуске файлы платформы и кэша читаются с диска и проверяются антивирусом, при повторных — берутся из памяти Windows. Большая разница указывает на медленный диск или проверку файлов антивирусом.`,
