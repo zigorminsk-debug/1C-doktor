@@ -66,3 +66,8 @@ test('перенаправленный в сеть AppData — предупре�
   assert.ok(f, 'disk.onec_network');
   assert.match(f.details, /\\\\fs01\\profiles/);
 });
+
+test('короткое имя 8.3 (RUNNER~1) не считается переносом', () => {
+  const r = scenario({ cMedia: 'SSD', dMedia: 'SSD', profile: 'C:\\Users\\IVANOV~1', real: 'C:\\Users\\ivanov.ivan' });
+  assert.doesNotMatch(paramVal(r, 'Расположение: Временные файлы (TEMP)'), /ссылка/);
+});

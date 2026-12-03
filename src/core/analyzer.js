@@ -374,7 +374,7 @@ function analyze(input) {
     const dk = diskForPath(pl.real, disks);
     pl.disk = dk;
     pl.media = dk ? (dk.type === 'network' ? 'network' : dk.media || 'Unspecified') : 'Unspecified';
-    const moved = pl.path && pl.real && lower(trimSlash(pl.path)) !== lower(trimSlash(pl.real)) ? ` (ссылка из ${pl.path})` : '';
+    const moved = pl.path && pl.real && lower(pl.path).slice(0, 2) !== lower(pl.real).slice(0, 2) ? ` (ссылка из ${pl.path})` : '';
     param('Диски', `Расположение: ${pl.label}`, `${pl.real}${moved} — ${placeDiskText(pl)}`);
   }
   const onec = places.filter((pl) => pl.key !== 'windows');

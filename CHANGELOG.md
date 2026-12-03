@@ -4,6 +4,11 @@
 Номера выпусков назначаются автоматически при каждом push (последний тег + 1 к патчу);
 подробный список коммитов каждого выпуска — на странице [Releases](https://github.com/zigorminsk-debug/1C-doktor/releases).
 
+## [1.0.7] — 2026-12-03
+### Исправлено
+- Пометка «ссылка из …» в расположении папок больше не появляется для коротких имён путей
+  (например, `C:\Users\IVANOV~1`): она показывается, только когда папка лежит на другом диске.
+
 ## [1.0.6] — 2026-12-03
 ### Исправлено
 - Проверка «Системный диск — HDD» больше не утверждает, что кэш 1С и временные файлы лежат
@@ -57,6 +62,7 @@
 - История замеров, сравнение «было → стало», экспорт отчёта в HTML/JSON.
 - Установщик `setup.exe` (NSIS), сборка в GitHub Actions с дымовым тестом на Windows.
 
+[1.0.7]: https://github.com/zigorminsk-debug/1C-doktor/releases/tag/v1.0.7
 [1.0.6]: https://github.com/zigorminsk-debug/1C-doktor/releases/tag/v1.0.6
 [1.0.5]: https://github.com/zigorminsk-debug/1C-doktor/releases/tag/v1.0.5
 [1.0.3]: https://github.com/zigorminsk-debug/1C-doktor/releases/tag/v1.0.3
