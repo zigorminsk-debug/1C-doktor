@@ -4,6 +4,10 @@
 Номера выпусков назначаются автоматически при каждом push (последний тег + 1 к патчу);
 подробный список коммитов каждого выпуска — на странице [Releases](https://github.com/zigorminsk-debug/1C-doktor/releases).
 
+## [1.2.1] — 2026-12-03
+### Исправлено
+- Раздел «Наблюдение»: подписи шкалы памяти обрезались и шли с неровным шагом; перенос кнопки «30 дней».
+
 ## [1.2.0] — 2026-12-03
 ### Добавлено — фоновое наблюдение
 - Раздел **«Наблюдение»** и значок в области уведомлений: программа работает в фоне
@@ -142,6 +146,7 @@
 - История замеров, сравнение «было → стало», экспорт отчёта в HTML/JSON.
 - Установщик `setup.exe` (NSIS), сборка в GitHub Actions с дымовым тестом на Windows.
 
+[1.2.1]: https://github.com/zigorminsk-debug/1C-doktor/releases/tag/v1.2.1
 [1.2.0]: https://github.com/zigorminsk-debug/1C-doktor/releases/tag/v1.2.0
 [1.1.4]: https://github.com/zigorminsk-debug/1C-doktor/releases/tag/v1.1.4
 [1.1.3]: https://github.com/zigorminsk-debug/1C-doktor/releases/tag/v1.1.3

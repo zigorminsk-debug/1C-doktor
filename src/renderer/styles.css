@@ -246,7 +246,7 @@ canvas { width: 100%; display: block; }
 .watch-opts { grid-column: 1 / -1; display: flex; gap: 24px; flex-wrap: wrap; }
 .watch-opts .check { margin-top: 0; }
 .segmented.period { margin-left: auto; padding: 2px; }
-.segmented.period button { padding: 4px 12px; font-size: 12px; }
+.segmented.period button { padding: 4px 12px; font-size: 12px; white-space: nowrap; }
 .segmented.period + .small-btn { margin-left: 8px; }
 .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
 .advice { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }

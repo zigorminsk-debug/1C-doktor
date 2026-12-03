@@ -713,8 +713,8 @@
     $('#wkHours').textContent = (Math.round((t.minutes || 0) / 6) / 10).toString().replace('.', ',') + ' ч';
     $('#wkHoursSub').textContent = `1С работала ${(Math.round((t.onecMinutes || 0) / 6) / 10).toString().replace('.', ',')} ч`;
     if (!watch.chart) {
-      watch.chart = new Charts.LineChart($('#wChart'), { clock: true, minWindowMs: 3600000, gapMs: 30 * 60000, series: [{ key: 'cpu', color: '#4c8dff', width: 1.5 }, { key: 'disk', color: '#f5a524', width: 1.5 }] });
-      watch.memChart = new Charts.LineChart($('#wMemChart'), { clock: true, minWindowMs: 3600000, gapMs: 30 * 60000, yMin: 512, yStep: 512, yFmt: (v) => (v >= 1024 ? (v / 1024).toFixed(1).replace('.', ',') + ' ГБ' : Math.round(v) + ' МБ'), series: [{ key: 'memMB', color: '#34c27a', width: 1.5 }] });
+      watch.chart = new Charts.LineChart($('#wChart'), { clock: true, pad: { l: 58, r: 12, t: 10, b: 22 }, minWindowMs: 3600000, gapMs: 30 * 60000, series: [{ key: 'cpu', color: '#4c8dff', width: 1.5 }, { key: 'disk', color: '#f5a524', width: 1.5 }] });
+      watch.memChart = new Charts.LineChart($('#wMemChart'), { clock: true, minWindowMs: 3600000, gapMs: 30 * 60000, yMin: 1024, yStep: 1024, pad: { l: 58, r: 12, t: 10, b: 22 }, yFmt: (v) => (v >= 1024 ? (v / 1024).toFixed(1).replace('.', ',') + ' ГБ' : Math.round(v) + ' МБ'), series: [{ key: 'memMB', color: '#34c27a', width: 1.5 }] });
     }
     watch.chart.setData(rep.series || []);
     watch.memChart.setData(rep.series || []);
