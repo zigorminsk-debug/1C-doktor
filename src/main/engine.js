@@ -294,6 +294,7 @@ class Engine {
     return this.backend.collect({
       bases: list.map((b) => ({ id: b.id || '', name: b.name, type: b.type, path: b.path, server: b.server, ref: b.ref, url: b.url, full: !!b.full })),
       techLogDirs,
+      platformPaths: [...new Set((d.installs || []).map((i) => i.path).filter(Boolean))].slice(0, 12),
     });
   }
 

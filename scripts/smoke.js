@@ -30,6 +30,11 @@ const notice = (text) => { console.log(text); if (gha) console.log(`::notice tit
   const fileBase = path.join(tmp, 'База');
   fs.mkdirSync(path.join(fileBase, '1Cv8Log'), { recursive: true });
   fs.writeFileSync(path.join(fileBase, '1Cv8.1CD'), Buffer.alloc(1024 * 1024));
+  // каталог-ссылка (junction): collect.ps1 должен показать настоящий путь
+  const jTarget = path.join(tmp, 'настоящий каталог');
+  fs.mkdirSync(path.join(jTarget, '8.3.99.1', 'bin'), { recursive: true });
+  const jLink = path.join(tmp, 'ссылка');
+  fs.symlinkSync(jTarget, jLink, 'junction');
   const c = await ps.runJson('collect.ps1', {
     bases: [
       { id: 'a', name: 'Файловая', type: 'file', path: fileBase, full: true },
@@ -37,11 +42,17 @@ const notice = (text) => { console.log(text); if (gha) console.log(`::notice tit
       { id: 'c', name: 'Веб', type: 'web', url: 'http://localhost:9/demo', full: true },
     ],
     techLogDirs: [tmp],
+    platformPaths: [path.join(jLink, '8.3.99.1')],
   }, 300000);
   assert.ok(c.os && c.os.totalMemMB > 0, 'os.totalMemMB');
   assert.ok(c.cpu && c.cpu.logical > 0, 'cpu.logical');
   assert.ok(Array.isArray(c.disks) && c.disks.length > 0, 'disks');
   assert.ok(Array.isArray(c.caches), 'caches');
+  assert.ok(c.locations && c.locations.temp && c.locations.temp.real, 'locations.temp.real');
+  const lp = (c.locations.platform || [])[0];
+  assert.ok(lp, 'locations.platform');
+  assert.ok(/\\настоящий каталог\\8\.3\.99\.1$/i.test(lp.real) && !/ссылка/.test(lp.real), 'junction раскрыт: ' + JSON.stringify(lp));
+  notice('locations: ' + JSON.stringify(c.locations));
   const fb = c.bases.find((b) => b.id === 'a');
   assert.strictEqual(fb.exists, true, 'файловая база найдена (путь с кириллицей и пробелами)');
   assert.strictEqual(fb.cdSize, 1024 * 1024, 'размер 1Cv8.1CD');

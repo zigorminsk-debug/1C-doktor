@@ -12,6 +12,42 @@ function Write-JsonFile($obj, [string]$path) {
     [IO.File]::WriteAllText($path, $json, (New-Object Text.UTF8Encoding($false)))
 }
 
+# Resolves junctions / symbolic links in any component of the path, so that
+# C:\Users\name\AppData (with C:\Users -> D:\Users) maps to the real disk.
+function Resolve-RealPath([string]$Path) {
+    if (-not $Path) { return $Path }
+    try {
+        $full = [IO.Path]::GetFullPath($Path)
+        if ($full.Length -gt 3) { $full = $full.TrimEnd('\') }
+        for ($hop = 0; $hop -lt 8; $hop++) {
+            $changed = $false
+            $cur = $full
+            while ($cur) {
+                $it = Get-Item -LiteralPath $cur -Force -ErrorAction SilentlyContinue
+                if ($it -and (@('Junction', 'SymbolicLink') -contains [string]$it.LinkType) -and $it.Target) {
+                    $t = [string](@($it.Target)[0])
+                    if ($t -match '^\\\?\?\\UNC\\') { $t = '\\' + $t.Substring(8) }
+                    elseif ($t.StartsWith('\??\')) { $t = $t.Substring(4) }
+                    if ($t -notmatch '^\\\\\?\\Volume') {
+                        if (-not [IO.Path]::IsPathRooted($t)) { $t = Join-Path (Split-Path $cur -Parent) $t }
+                        $rest = $full.Substring($cur.Length).TrimStart('\')
+                        if ($rest) { $t = Join-Path $t $rest }
+                        $full = [IO.Path]::GetFullPath($t)
+                        if ($full.Length -gt 3) { $full = $full.TrimEnd('\') }
+                        $changed = $true
+                        break
+                    }
+                }
+                $parent = Split-Path $cur -Parent
+                if (-not $parent -or $parent -eq $cur) { break }
+                $cur = $parent
+            }
+            if (-not $changed) { break }
+        }
+        return $full
+    } catch { return $Path }
+}
+
 function Get-DirSize([string]$Path, [int]$MaxFiles = 400000) {
     $total = [int64]0
     $count = 0
@@ -237,7 +273,7 @@ try {
 $guidRe = '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
 $caches = @()
 foreach ($root in @("$env:APPDATA\1C\1cv8", "$env:LOCALAPPDATA\1C\1cv8")) {
-    $entry = @{ root = $root; exists = (Test-Path -LiteralPath $root); dirs = @(); bytes = [int64]0; files = 0 }
+    $entry = @{ root = $root; real = (Resolve-RealPath $root); exists = (Test-Path -LiteralPath $root); dirs = @(); bytes = [int64]0; files = 0 }
     foreach ($d in (Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue)) {
         if ($d.Name -notmatch $guidRe) { continue }
         $s = Get-DirSize $d.FullName
@@ -253,8 +289,24 @@ $result.caches = $caches
 try {
     $t = Get-DirSize $env:TEMP 200000
     $t.path = $env:TEMP
+    $t.real = Resolve-RealPath $env:TEMP
     $result.temp = $t
 } catch {}
+
+# ---------------- where 1C files physically live ----------------
+try {
+    $loc = @{
+        profile      = @{ path = $env:USERPROFILE; real = (Resolve-RealPath $env:USERPROFILE) }
+        appData      = @{ path = $env:APPDATA; real = (Resolve-RealPath $env:APPDATA) }
+        localAppData = @{ path = $env:LOCALAPPDATA; real = (Resolve-RealPath $env:LOCALAPPDATA) }
+        temp         = @{ path = $env:TEMP; real = (Resolve-RealPath $env:TEMP) }
+        platform     = @()
+    }
+    if ($inp -and $inp.platformPaths) {
+        foreach ($pp in $inp.platformPaths) { $loc.platform += @{ path = [string]$pp; real = (Resolve-RealPath ([string]$pp)) } }
+    }
+    $result.locations = $loc
+} catch { $result.errors += "locations: $($_.Exception.Message)" }
 
 # ---------------- tech log directories ----------------
 $techLogDirs = @()

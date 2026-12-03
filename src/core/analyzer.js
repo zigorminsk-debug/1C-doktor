@@ -46,6 +46,63 @@ function expandEnv(p, paths) {
   return String(p || '').replace(/%([^%]+)%/g, (all, name) => map[lower(name)] || all);
 }
 
+/** Буква диска / сеть по пути */
+function diskForPath(p, disks) {
+  const s = String(p || '');
+  if (/^\\\\/.test(s)) return { letter: null, type: 'network', remote: s.split('\\').slice(0, 4).join('\\') };
+  const m = /^([A-Za-z]):/.exec(s);
+  if (!m) return null;
+  const L = m[1].toUpperCase();
+  return (disks || []).find((x) => x.letter && x.letter.toUpperCase() === L) || { letter: L, media: 'Unspecified' };
+}
+
+function placeDiskText(pl) {
+  const dk = pl.disk;
+  if (!dk) return 'диск не определён';
+  if (dk.type === 'network') return 'сетевой диск' + (dk.letter ? ` ${dk.letter}:` : '');
+  const media = dk.media === 'SSD' ? 'SSD' : dk.media === 'HDD' ? 'HDD' : 'тип не определён';
+  return `диск ${dk.letter}: ${media}`;
+}
+
+/** Список мест, важных для скорости запуска: Windows, платформа, кэш, настройки, TEMP */
+function onecPlaces(c, d, selInstall, sysLetter) {
+  const loc = c.locations || {};
+  const out = [];
+  const realOf = (path, list) => {
+    const hit = (list || []).find((x) => x && lower(trimSlash(x.path)) === lower(trimSlash(path)));
+    return (hit && hit.real) || path;
+  };
+  out.push({ key: 'windows', label: 'Windows', path: `${sysLetter}:\\Windows`, real: `${sysLetter}:\\Windows` });
+  const installs = (d && d.installs) || [];
+  const inst = selInstall || installs.slice().sort((a, b) => compareVersions(b.version, a.version))[0];
+  if (inst && inst.path) out.push({ key: 'platform', label: 'Платформа 1С', path: inst.path, real: realOf(inst.path, loc.platform) });
+  const caches = c.caches || [];
+  const local = caches.find((x) => /\\local\\1c\\1cv8$/i.test(trimSlash(x.root)));
+  const roaming = caches.find((x) => /\\roaming\\1c\\1cv8$/i.test(trimSlash(x.root)));
+  const viaLoc = (entry, key) => {
+    if (entry) return { path: entry.root, real: entry.real || entry.root };
+    if (loc[key] && loc[key].path) return { path: loc[key].path + '\\1C\\1cv8', real: (loc[key].real || loc[key].path) + '\\1C\\1cv8' };
+    return null;
+  };
+  const lc = viaLoc(local, 'localAppData');
+  if (lc) out.push(Object.assign({ key: 'cache', label: 'Кэш конфигураций 1С' }, lc));
+  const rc = viaLoc(roaming, 'appData');
+  if (rc) out.push(Object.assign({ key: 'settings', label: 'Настройки и кэш пользователя 1С' }, rc));
+  const tp = (c.temp && c.temp.path) ? { path: c.temp.path, real: c.temp.real || c.temp.path } : (loc.temp && loc.temp.path ? { path: loc.temp.path, real: loc.temp.real || loc.temp.path } : null);
+  if (tp) out.push(Object.assign({ key: 'temp', label: 'Временные файлы (TEMP)' }, tp));
+  return out;
+}
+
+/** Совет, что и как перенести на SSD */
+function moveAdvice(hdd, ssdDisk) {
+  const where = ssdDisk ? `на SSD-диск ${ssdDisk.letter}:` : 'на SSD';
+  const tips = [];
+  if (hdd.some((pl) => pl.key === 'platform')) tips.push(`переустановите платформу 1С ${where} (в установщике укажите папку, например ${ssdDisk ? ssdDisk.letter : 'D'}:\\1cv8)`);
+  if (hdd.some((pl) => pl.key === 'cache' || pl.key === 'settings')) tips.push(`перенесите ${where} профиль пользователя (в нём находится кэш 1С)`);
+  if (hdd.some((pl) => pl.key === 'temp')) tips.push(`перенесите ${where} папку TEMP (переменные среды TEMP и TMP)`);
+  return (tips.length ? tips.join('; ') : `перенесите эти папки ${where}`) + '.';
+}
+
 /** Покрыт ли путь исключениями антивируса (префикс, поддержка * и %VAR%) */
 function isPathExcluded(path, exclusions, paths) {
   const p = lower(trimSlash(path));
@@ -310,14 +367,50 @@ function analyze(input) {
       param('Диски', `Диск ${dk.letter}:`, `${dk.type === 'network' ? 'сетевой ' + (dk.remote || '') : (dk.media || '?') + (dk.bus ? ' / ' + dk.bus : '')}, свободно ${dk.freeGB} из ${dk.sizeGB} ГБ`);
     }
   }
+  // Где физически лежат файлы, от которых зависит скорость запуска 1С
+  // (с учётом перенесённых профилей, ссылок и перенаправленных папок).
+  const places = onecPlaces(c, d, selInstall, sysLetter);
+  for (const pl of places) {
+    const dk = diskForPath(pl.real, disks);
+    pl.disk = dk;
+    pl.media = dk ? (dk.type === 'network' ? 'network' : dk.media || 'Unspecified') : 'Unspecified';
+    const moved = pl.path && pl.real && lower(trimSlash(pl.path)) !== lower(trimSlash(pl.real)) ? ` (ссылка из ${pl.path})` : '';
+    param('Диски', `Расположение: ${pl.label}`, `${pl.real}${moved} — ${placeDiskText(pl)}`);
+  }
+  const onec = places.filter((pl) => pl.key !== 'windows');
+  const onecHdd = onec.filter((pl) => pl.media === 'HDD');
+  const onecFast = onec.filter((pl) => pl.media === 'SSD');
+  const ssdDisk = disks.find((x) => x.type === 'local' && x.media === 'SSD' && x.letter);
+  const listPlaces = (arr) => arr.map((pl) => `${pl.label} — ${pl.real} (${placeDiskText(pl)})`).join('; ');
   if (sysDisk) {
     if (sysDisk.media === 'HDD') {
-      add({ id: 'disk.system_hdd', category: 'disk', severity: 'warning', impact: 'high', title: `Системный диск ${sysLetter}: — HDD (жёсткий диск)`,
-        details: 'Платформа 1С, кэш конфигураций и временные файлы находятся на медленном механическом диске. Запуск 1С с HDD в 3–5 раз медленнее, чем с SSD.',
-        recommendation: 'Установите SSD-накопитель для системы и программ.' });
+      const parts = ['С системного диска при каждом запуске 1С читаются файлы Windows и системные библиотеки.'];
+      if (onecHdd.length) parts.push(`На жёстком диске также находятся: ${listPlaces(onecHdd)}.`);
+      if (onecFast.length) parts.push(`Уже на SSD: ${listPlaces(onecFast)}.`);
+      parts.push('Запуск 1С с HDD обычно в 3–5 раз медленнее, чем с SSD.');
+      add({ id: 'disk.system_hdd', category: 'disk', severity: 'warning', impact: onecHdd.length ? 'high' : 'medium', title: `Системный диск ${sysLetter}: — HDD (жёсткий диск)`,
+        details: parts.join(' '),
+        recommendation: onecHdd.length
+          ? `Установите SSD для системы и программ. Если это невозможно — ${moveAdvice(onecHdd, ssdDisk)}`
+          : 'Файлы 1С уже вынесены на SSD — это правильно. Для дальнейшего ускорения перенесите на SSD систему (Windows).' });
     } else if (sysDisk.media === 'SSD') {
       add({ id: 'disk.system_ssd', category: 'disk', severity: 'ok', title: `Системный диск ${sysLetter}: — SSD` });
     }
+  }
+  const onecHddOther = sysDisk && sysDisk.media === 'HDD' ? [] : onecHdd;
+  if (onecHddOther.length) {
+    const letters = [...new Set(onecHddOther.map((pl) => pl.disk && pl.disk.letter).filter(Boolean))].map((l) => l + ':').join(', ');
+    add({ id: 'disk.onec_hdd', category: 'disk', severity: 'warning', impact: 'high', title: `Файлы 1С находятся на жёстком диске (HDD) ${letters}`,
+      details: `На медленном механическом диске: ${listPlaces(onecHddOther)}. 1С при запуске читает и записывает тысячи мелких файлов — на HDD это в разы медленнее, чем на SSD.`,
+      recommendation: moveAdvice(onecHddOther, ssdDisk) });
+  }
+  const onecNet = onec.filter((pl) => pl.media === 'network' && pl.key !== 'platform');
+  if (onecNet.length) {
+    add({ id: 'disk.onec_network', category: 'disk', severity: 'warning', impact: 'medium', title: 'Папки 1С пользователя находятся на сетевом диске',
+      details: `Перенаправленные папки или перемещаемый профиль: ${listPlaces(onecNet)}. Каждое обращение 1С к кэшу и настройкам идёт по сети.`,
+      recommendation: 'Исключите %APPDATA%\\1C из перенаправления папок или перемещаемого профиля.' });
+  }
+  if (sysDisk) {
     const freePct = sysDisk.sizeGB ? sysDisk.freeGB / sysDisk.sizeGB : 1;
     if (sysDisk.freeGB < 5 || freePct < 0.08) {
       add({ id: 'disk.system_free', category: 'disk', severity: 'warning', impact: 'medium', title: `Мало места на системном диске: ${sysDisk.freeGB} ГБ`,
