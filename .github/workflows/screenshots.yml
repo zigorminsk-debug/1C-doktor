@@ -1,0 +1,65 @@
+name: Update screenshots
+
+# Перерисовывает скриншоты интерфейса для README (демо-режим, Electron + Xvfb)
+# при изменении интерфейса и коммитит их в docs/screenshots.
+
+on:
+  push:
+    branches: ['**']
+    paths:
+      - 'src/renderer/**'
+      - 'src/core/**'
+      - 'src/main/**'
+      - '.github/workflows/screenshots.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: screenshots-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  screenshots:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - name: System packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb fonts-noto-color-emoji fonts-noto-core fonts-dejavu-core libgbm1 libnss3 libasound2t64 >/dev/null
+      - run: npm ci
+      - name: Use latest release number
+        run: |
+          git fetch --tags --quiet
+          v=$(git tag -l 'v*' --sort=-v:refname | head -1)
+          if [ -n "$v" ]; then npm version "${v#v}" --no-git-tag-version --allow-same-version; fi
+      - name: Capture
+        run: |
+          rm -rf docs/screenshots
+          set +e
+          DOKTOR_SCREENSHOTS=docs/screenshots ELECTRON_DISABLE_SANDBOX=1 timeout 600 \
+            xvfb-run -a -s "-screen 0 1600x1100x24" npx electron . --no-sandbox --disable-gpu --force-device-scale-factor=1 > capture.log 2>&1
+          code=$?
+          cat capture.log
+          if [ $code -ne 0 ]; then
+            msg=$(grep -v -i "dbus\|gles\|viz\|gpu" capture.log | tail -25 | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g')
+            echo "::error title=Capture failed ($code)::$msg"
+            exit 1
+          fi
+          ls -la docs/screenshots
+      - name: Commit
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/screenshots
+          if git diff --cached --quiet; then echo "no changes"; exit 0; fi
+          git commit -m "docs: обновлены скриншоты интерфейса [skip release]"
+          git checkout -- .
+          git pull --rebase origin "${GITHUB_REF_NAME}"
+          git push origin "HEAD:${GITHUB_REF_NAME}"

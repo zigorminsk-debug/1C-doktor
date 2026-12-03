@@ -1,0 +1,407 @@
+# 1C-Doktor: full collection of system parameters that affect 1C:Enterprise 8 startup speed.
+# NOTE: keep this file ASCII-only (Windows PowerShell 5.1 compatibility).
+param(
+    [Parameter(Mandatory = $true)][string]$InputFile,
+    [Parameter(Mandatory = $true)][string]$OutFile
+)
+$ErrorActionPreference = 'SilentlyContinue'
+$ProgressPreference = 'SilentlyContinue'
+
+function Write-JsonFile($obj, [string]$path) {
+    $json = $obj | ConvertTo-Json -Depth 10 -Compress
+    [IO.File]::WriteAllText($path, $json, (New-Object Text.UTF8Encoding($false)))
+}
+
+function Get-DirSize([string]$Path, [int]$MaxFiles = 400000) {
+    $total = [int64]0
+    $count = 0
+    $truncated = $false
+    $newest = [datetime]::MinValue
+    if (-not (Test-Path -LiteralPath $Path -PathType Container)) { return @{ exists = $false; bytes = [int64]0; files = 0 } }
+    $stack = New-Object System.Collections.Stack
+    $stack.Push($Path)
+    while ($stack.Count -gt 0) {
+        $d = $stack.Pop()
+        try {
+            $di = New-Object IO.DirectoryInfo($d)
+            foreach ($f in $di.GetFiles()) {
+                $total += $f.Length
+                $count++
+                if ($f.LastWriteTime -gt $newest) { $newest = $f.LastWriteTime }
+            }
+            foreach ($s in $di.GetDirectories()) {
+                if (-not ($s.Attributes -band [IO.FileAttributes]::ReparsePoint)) { $stack.Push($s.FullName) }
+            }
+        } catch {}
+        if ($count -gt $MaxFiles) { $truncated = $true; break }
+    }
+    $o = @{ exists = $true; bytes = $total; files = $count; truncated = $truncated }
+    if ($newest -ne [datetime]::MinValue) { $o.newest = $newest.ToString('o') }
+    return $o
+}
+
+$mediaMap = @{ '0' = 'Unspecified'; '3' = 'HDD'; '4' = 'SSD'; '5' = 'SCM' }
+function Normalize-Media($v) {
+    $s = [string]$v
+    if ($mediaMap.ContainsKey($s)) { return $mediaMap[$s] }
+    if (-not $s) { return 'Unspecified' }
+    return $s
+}
+
+$inp = $null
+try { $inp = [IO.File]::ReadAllText($InputFile) | ConvertFrom-Json } catch {}
+
+$result = @{ schema = 1; timestamp = (Get-Date).ToString('o'); errors = @() }
+$sw = [Diagnostics.Stopwatch]::StartNew()
+
+# ---------------- OS / memory ----------------
+try {
+    $os = Get-CimInstance Win32_OperatingSystem
+    $cs = Get-CimInstance Win32_ComputerSystem
+    $boot = $os.LastBootUpTime
+    $result.os = @{
+        caption        = $os.Caption
+        version        = $os.Version
+        build          = $os.BuildNumber
+        arch           = $os.OSArchitecture
+        uptimeHours    = [math]::Round(((Get-Date) - $boot).TotalHours, 1)
+        totalMemMB     = [math]::Round($os.TotalVisibleMemorySize / 1024)
+        freeMemMB      = [math]::Round($os.FreePhysicalMemory / 1024)
+        commitLimitMB  = [math]::Round($os.TotalVirtualMemorySize / 1024)
+        commitFreeMB   = [math]::Round($os.FreeVirtualMemory / 1024)
+        manufacturer   = $cs.Manufacturer
+        model          = $cs.Model
+        autoPagefile   = $cs.AutomaticManagedPagefile
+        isVirtual      = ([string]$cs.Model -match 'Virtual|VMware|KVM|QEMU|HVM|Xen|VirtualBox') -or ([string]$cs.Manufacturer -match 'QEMU|Xen|innotek|VMware|Parallels')
+    }
+} catch { $result.errors += "os: $($_.Exception.Message)" }
+
+try {
+    $pf = @()
+    foreach ($p in (Get-CimInstance Win32_PageFileUsage)) {
+        $pf += @{ name = $p.Name; allocatedMB = $p.AllocatedBaseSize; currentMB = $p.CurrentUsage; peakMB = $p.PeakUsage }
+    }
+    $result.pagefile = $pf
+} catch {}
+
+try {
+    $mods = @()
+    foreach ($m in (Get-CimInstance Win32_PhysicalMemory)) {
+        $mods += @{ capacityMB = [math]::Round($m.Capacity / 1MB); speed = $m.Speed; configuredSpeed = $m.ConfiguredClockSpeed }
+    }
+    $result.memoryModules = $mods
+} catch {}
+
+# ---------------- CPU ----------------
+try {
+    $cpus = @(Get-CimInstance Win32_Processor)
+    $cores = 0; $logical = 0
+    foreach ($c in $cpus) { $cores += [int]$c.NumberOfCores; $logical += [int]$c.NumberOfLogicalProcessors }
+    $result.cpu = @{
+        name         = ([string]$cpus[0].Name).Trim()
+        sockets      = $cpus.Count
+        cores        = $cores
+        logical      = $logical
+        maxClockMHz  = $cpus[0].MaxClockSpeed
+        curClockMHz  = $cpus[0].CurrentClockSpeed
+        loadPercent  = $cpus[0].LoadPercentage
+    }
+    try {
+        $perf = Get-CimInstance Win32_PerfFormattedData_Counters_ProcessorInformation -Filter "Name='_Total'"
+        if ($perf -and $perf.PercentProcessorPerformance) { $result.cpu.performancePercent = [int]$perf.PercentProcessorPerformance }
+    } catch {}
+} catch { $result.errors += "cpu: $($_.Exception.Message)" }
+
+# ---------------- disks ----------------
+$diskByLetter = @{}
+try {
+    $physical = @{}
+    foreach ($pd in (Get-PhysicalDisk -ErrorAction SilentlyContinue)) {
+        $physical[[string]$pd.DeviceId] = @{ media = (Normalize-Media $pd.MediaType); bus = [string]$pd.BusType; model = $pd.FriendlyName; health = [string]$pd.HealthStatus }
+    }
+    $disks = @()
+    foreach ($ld in (Get-CimInstance Win32_LogicalDisk)) {
+        if (@(2, 3, 4) -notcontains [int]$ld.DriveType) { continue }
+        $letter = ([string]$ld.DeviceID).Substring(0, 1)
+        $d = @{
+            letter    = $letter
+            type      = $(switch ([int]$ld.DriveType) { 2 { 'removable' } 3 { 'local' } 4 { 'network' } default { 'other' } })
+            fs        = $ld.FileSystem
+            sizeGB    = [math]::Round($ld.Size / 1GB, 1)
+            freeGB    = [math]::Round($ld.FreeSpace / 1GB, 1)
+            media     = 'Unspecified'
+            bus       = ''
+            remote    = $ld.ProviderName
+        }
+        if ($d.type -ne 'network') {
+            try {
+                $part = Get-Partition -DriveLetter $letter -ErrorAction Stop | Select-Object -First 1
+                $info = $physical[[string]$part.DiskNumber]
+                if ($info) {
+                    $d.media = $info.media; $d.bus = $info.bus; $d.model = $info.model; $d.health = $info.health
+                    if ($d.media -eq 'Unspecified' -and $d.bus -eq 'NVMe') { $d.media = 'SSD' }
+                }
+            } catch {}
+        }
+        $disks += $d
+        $diskByLetter[$letter.ToUpperInvariant()] = $d
+    }
+    $result.disks = $disks
+    $result.systemDrive = ([string]$env:SystemDrive).Substring(0, 1)
+} catch { $result.errors += "disks: $($_.Exception.Message)" }
+
+# ---------------- power plan ----------------
+try {
+    $pp = @{ guid = $null; name = $null; overlay = $null }
+    try {
+        $plan = Get-CimInstance -Namespace 'root\cimv2\power' -ClassName Win32_PowerPlan -Filter 'IsActive=True'
+        if ($plan) {
+            $pp.name = $plan.ElementName
+            if ([string]$plan.InstanceID -match '\{([0-9a-fA-F-]{36})\}') { $pp.guid = $Matches[1].ToLowerInvariant() }
+        }
+    } catch {}
+    if (-not $pp.guid) {
+        $out = (& powercfg.exe /getactivescheme) -join ' '
+        if ($out -match '([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})') { $pp.guid = $Matches[1].ToLowerInvariant() }
+    }
+    try {
+        $ov = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes' -ErrorAction Stop
+        if ($ov.ActiveOverlayAcPowerScheme) { $pp.overlay = ([string]$ov.ActiveOverlayAcPowerScheme).ToLowerInvariant() }
+    } catch {}
+    try {
+        $bat = Get-CimInstance Win32_Battery
+        $pp.hasBattery = [bool]$bat
+        if ($bat) { $pp.onBattery = ([int]$bat.BatteryStatus -eq 1) }
+    } catch {}
+    $result.power = $pp
+} catch {}
+
+# ---------------- antivirus ----------------
+try {
+    $av = @{ defender = $null; products = @() }
+    try {
+        $mp = Get-MpComputerStatus -ErrorAction Stop
+        $def = @{
+            realtime        = [bool]$mp.RealTimeProtectionEnabled
+            serviceEnabled  = [bool]$mp.AMServiceEnabled
+            ioav            = [bool]$mp.IoavProtectionEnabled
+            behavior        = [bool]$mp.BehaviorMonitorEnabled
+            exclusionsReadable = $true
+            exclusionPath   = @()
+            exclusionProcess = @()
+        }
+        try {
+            $pref = Get-MpPreference -ErrorAction Stop
+            $ep = @($pref.ExclusionPath | Where-Object { $_ })
+            $epr = @($pref.ExclusionProcess | Where-Object { $_ })
+            if (($ep.Count -gt 0 -and ([string]$ep[0]) -like 'N/A*') -or ($epr.Count -gt 0 -and ([string]$epr[0]) -like 'N/A*')) {
+                $def.exclusionsReadable = $false
+            } else {
+                $def.exclusionPath = $ep
+                $def.exclusionProcess = $epr
+            }
+        } catch { $def.exclusionsReadable = $false }
+        $av.defender = $def
+    } catch {}
+    try {
+        foreach ($p in (Get-CimInstance -Namespace 'root\SecurityCenter2' -ClassName AntiVirusProduct -ErrorAction Stop)) {
+            $state = [int]$p.productState
+            $av.products += @{
+                name    = $p.displayName
+                state   = $state
+                enabled = ((($state -shr 12) -band 0xF) -eq 1)
+                exe     = $p.pathToSignedProductExe
+            }
+        }
+    } catch {}
+    $result.antivirus = $av
+} catch {}
+
+# ---------------- network ----------------
+try {
+    $ads = @()
+    foreach ($a in (Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' })) {
+        $ads += @{
+            name      = $a.Name
+            desc      = $a.InterfaceDescription
+            speedBps  = [int64]$a.ReceiveLinkSpeed
+            media     = [string]$a.PhysicalMediaType
+            wireless  = (([string]$a.PhysicalMediaType -match '802\.11|Wireless') -or ([string]$a.InterfaceDescription -match 'Wi-?Fi|Wireless|802\.11'))
+            virtual   = [bool]$a.Virtual
+        }
+    }
+    $result.network = @{ adapters = $ads }
+} catch {}
+
+# ---------------- 1C caches ----------------
+$guidRe = '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+$caches = @()
+foreach ($root in @("$env:APPDATA\1C\1cv8", "$env:LOCALAPPDATA\1C\1cv8")) {
+    $entry = @{ root = $root; exists = (Test-Path -LiteralPath $root); dirs = @(); bytes = [int64]0; files = 0 }
+    foreach ($d in (Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue)) {
+        if ($d.Name -notmatch $guidRe) { continue }
+        $s = Get-DirSize $d.FullName
+        $entry.dirs += @{ id = $d.Name.ToLowerInvariant(); path = $d.FullName; bytes = $s.bytes; files = $s.files; modified = $d.LastWriteTime.ToString('o') }
+        $entry.bytes += $s.bytes
+        $entry.files += $s.files
+    }
+    $caches += $entry
+}
+$result.caches = $caches
+
+# ---------------- temp ----------------
+try {
+    $t = Get-DirSize $env:TEMP 200000
+    $t.path = $env:TEMP
+    $result.temp = $t
+} catch {}
+
+# ---------------- tech log directories ----------------
+$techLogDirs = @()
+if ($inp -and $inp.techLogDirs) {
+    foreach ($tl in $inp.techLogDirs) {
+        $s = Get-DirSize ([string]$tl) 300000
+        $s.path = [string]$tl
+        $techLogDirs += $s
+    }
+}
+$result.techLogDirs = $techLogDirs
+
+# ---------------- infobases ----------------
+function Resolve-DriveInfo([string]$path) {
+    $o = @{ unc = $false; letter = $null; drive = $null }
+    if ($path -match '^\\\\') { $o.unc = $true; return $o }
+    if ($path -match '^([A-Za-z]):') {
+        $o.letter = $Matches[1].ToUpperInvariant()
+        if ($diskByLetter.ContainsKey($o.letter)) { $o.drive = $diskByLetter[$o.letter] }
+    }
+    return $o
+}
+
+function Test-Tcp([string]$hostName, [int]$port, [int]$timeoutMs = 3000) {
+    $c = New-Object Net.Sockets.TcpClient
+    try {
+        $sw2 = [Diagnostics.Stopwatch]::StartNew()
+        $ar = $c.BeginConnect($hostName, $port, $null, $null)
+        if (-not $ar.AsyncWaitHandle.WaitOne($timeoutMs)) { return @{ ok = $false; ms = $null; error = 'timeout' } }
+        $c.EndConnect($ar)
+        return @{ ok = $true; ms = [math]::Round($sw2.Elapsed.TotalMilliseconds, 1) }
+    } catch {
+        return @{ ok = $false; ms = $null; error = $_.Exception.InnerException.Message }
+    } finally { $c.Close() }
+}
+
+$bases = @()
+if ($inp -and $inp.bases) {
+    foreach ($b in $inp.bases) {
+        $r = @{ id = [string]$b.id; name = [string]$b.name; type = [string]$b.type }
+        if ($b.type -eq 'file') {
+            $p = [string]$b.path
+            $r.path = $p
+            $r.exists = (Test-Path -LiteralPath $p -PathType Container)
+            $di = Resolve-DriveInfo $p
+            $r.unc = $di.unc
+            $r.letter = $di.letter
+            $r.drive = $di.drive
+            if ($r.exists) {
+                $cd = Join-Path $p '1Cv8.1CD'
+                if (Test-Path -LiteralPath $cd) {
+                    $fi = Get-Item -LiteralPath $cd
+                    $r.cdSize = [int64]$fi.Length
+                    $r.cdModified = $fi.LastWriteTime.ToString('o')
+                    $r.cdFragments = $null
+                }
+                $logDir = Join-Path $p '1Cv8Log'
+                $r.log = Get-DirSize $logDir 100000
+                $r.lockFile = (Test-Path -LiteralPath (Join-Path $p '1Cv8tmp.1CD'))
+                if ($r.unc -and $b.full) {
+                    try {
+                        $sw3 = [Diagnostics.Stopwatch]::StartNew()
+                        [void](Get-ChildItem -LiteralPath $p -ErrorAction Stop | Select-Object -First 5)
+                        $r.listMs = [math]::Round($sw3.Elapsed.TotalMilliseconds, 1)
+                    } catch {}
+                }
+            }
+            if ($r.unc -and $b.full -and $p -match '^\\\\([^\\]+)\\') {
+                $h = $Matches[1]
+                $r.host = $h
+                $r.tcp445 = Test-Tcp $h 445 3000
+            }
+        } elseif ($b.type -eq 'server') {
+            $srv = [string]$b.server
+            $first = ($srv -split '[,;]')[0].Trim()
+            $port = 1541
+            $h = $first
+            if ($first -match '^tcp://') { $first = $first.Substring(6) }
+            if ($first -match '^\[(.+)\](?::(\d+))?$') { $h = $Matches[1]; if ($Matches[2]) { $port = [int]$Matches[2] } }
+            elseif ($first -match '^([^:]+):(\d+)$') { $h = $Matches[1]; $port = [int]$Matches[2] }
+            else { $h = $first }
+            $r.host = $h
+            $r.port = $port
+            $r.ref = [string]$b.ref
+            # DNS
+            try {
+                $sw4 = [Diagnostics.Stopwatch]::StartNew()
+                $addrs = [Net.Dns]::GetHostAddresses($h)
+                $r.dnsMs = [math]::Round($sw4.Elapsed.TotalMilliseconds, 1)
+                $r.addresses = @($addrs | ForEach-Object { $_.IPAddressToString })
+            } catch { $r.dnsError = $_.Exception.InnerException.Message }
+            # ping
+            try {
+                $ping = New-Object Net.NetworkInformation.Ping
+                $times = @(); $lost = 0
+                for ($i = 0; $i -lt 5; $i++) {
+                    try {
+                        $rep = $ping.Send($h, 1000)
+                        if ($rep.Status -eq 'Success') { $times += [int]$rep.RoundtripTime } else { $lost++ }
+                    } catch { $lost++ }
+                }
+                $r.ping = @{ sent = 5; lost = $lost; times = $times }
+                if ($times.Count -gt 0) {
+                    $r.ping.avg = [math]::Round((($times | Measure-Object -Average).Average), 1)
+                    $r.ping.max = ($times | Measure-Object -Maximum).Maximum
+                }
+            } catch {}
+            # TCP to agent/manager port
+            $tcp = @()
+            for ($i = 0; $i -lt 3; $i++) { $tcp += (Test-Tcp $h $port 3000) }
+            $r.tcp = $tcp
+            # localhost server?
+            $r.isLocal = ($h -ieq 'localhost') -or ($h -eq '127.0.0.1') -or ($h -ieq $env:COMPUTERNAME) -or ($h -eq '.')
+        } elseif ($b.type -eq 'web') {
+            $r.url = [string]$b.url
+            try {
+                $u = New-Object Uri([string]$b.url)
+                $r.host = $u.Host
+                $p = $u.Port
+                $r.tcp = @((Test-Tcp $u.Host $p 3000))
+            } catch {}
+        }
+        $bases += $r
+    }
+}
+$result.bases = $bases
+
+# ---------------- running processes snapshot ----------------
+try {
+    $top = @()
+    foreach ($pr in (Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 8)) {
+        $top += @{ name = $pr.ProcessName; pid = $pr.Id; wsMB = [math]::Round($pr.WorkingSet64 / 1MB) }
+    }
+    $result.topMemory = $top
+    $result.processCount = @(Get-Process).Count
+} catch {}
+
+try { $result.startupItems = @(Get-CimInstance Win32_StartupCommand).Count } catch {}
+
+try {
+    $ws = Get-Service -Name 'WSearch' -ErrorAction SilentlyContinue
+    $sm = Get-Service -Name 'SysMain' -ErrorAction SilentlyContinue
+    $result.servicesState = @{
+        wsearch = $(if ($ws) { [string]$ws.Status } else { $null })
+        sysmain = $(if ($sm) { [string]$sm.Status } else { $null })
+    }
+} catch {}
+
+$result.durationMs = [math]::Round($sw.Elapsed.TotalMilliseconds)
+Write-JsonFile $result $OutFile

@@ -1,0 +1,73 @@
+'use strict';
+/**
+ * Автоматическая съёмка скриншотов интерфейса для README (демо-режим).
+ * Запуск: DOKTOR_SCREENSHOTS=docs/screenshots electron .
+ */
+const fs = require('fs');
+const path = require('path');
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function run(win, dir) {
+  fs.mkdirSync(dir, { recursive: true });
+  const js = (code) => win.webContents.executeJavaScript(code, true);
+  const waitFor = async (cond, timeoutMs = 120000) => {
+    const t0 = Date.now();
+    while (Date.now() - t0 < timeoutMs) {
+      if (await js(`!!(${cond})`)) return;
+      await sleep(250);
+    }
+    throw new Error('timeout: ' + cond);
+  };
+  const shot = async (name) => {
+    await js(`document.getElementById('envBadge').classList.add('hidden'); document.querySelector('.main').scrollTop = document.querySelector('.main').scrollTop; true`);
+    await sleep(700);
+    const img = await win.webContents.capturePage();
+    fs.writeFileSync(path.join(dir, name + '.png'), img.toPNG());
+    console.log('saved', name);
+  };
+  const click = (sel) => js(`document.querySelector(${JSON.stringify(sel)}).click(); true`);
+  const scrollTo = (sel) => js(`(function(){const m=document.querySelector('.main');const el=document.querySelector(${JSON.stringify(sel)});m.scrollTop = el ? el.offsetTop - 20 : 0;return true;})()`);
+
+  // 1. Главный экран
+  await waitFor(`!document.getElementById('startBtn').disabled`);
+  await js(`document.getElementById('user').value = 'Бухгалтер'; document.getElementById('closeAfter').checked = true; true`);
+  await shot('01-home');
+
+  // 2. Мониторинг во время запуска 1С
+  await click('#startBtn');
+  await waitFor(`document.querySelectorAll('#eventLog li').length >= 6`);
+  await sleep(9000);
+  await shot('02-monitor');
+
+  // 3. Результаты
+  await waitFor(`document.getElementById('view-results').classList.contains('active')`, 180000);
+  await sleep(1500);
+  await shot('03-results');
+  await scrollTo('.action-bar');
+  await shot('04-findings');
+
+  // 4. Применение исправлений
+  await js(`document.querySelector('.main').scrollTop = 0; true`);
+  await click('#applyAllBtn');
+  await sleep(500);
+  await shot('05-apply');
+  await click('#modalOk');
+  await waitFor(`document.querySelectorAll('.state.ok').length > 0`);
+  await sleep(1000);
+
+  // 5. Повторный замер — эффект
+  await click('#rerunBtn');
+  await waitFor(`document.getElementById('view-monitor').classList.contains('active')`);
+  await waitFor(`document.getElementById('view-results').classList.contains('active')`, 180000);
+  await sleep(1500);
+  await js(`document.querySelector('.main').scrollTop = 0; true`);
+  await shot('06-after');
+
+  // 6. История
+  await click('.nav-item[data-view="history"]');
+  await sleep(1200);
+  await shot('07-history');
+}
+
+module.exports = { run };

@@ -1,0 +1,104 @@
+name: Build & release Windows installer
+
+# Каждый push в репозиторий автоматически:
+#   1) прогоняет тесты,
+#   2) присваивает выпуску новый номер (последний тег vX.Y.Z + 1 к патчу),
+#   3) собирает setup.exe на Windows,
+#   4) создаёт тег и публикует выпуск в GitHub Releases.
+# Изменения только в *.md выпуск не создают. Чтобы пропустить выпуск, добавьте
+# в сообщение коммита [skip release]. Для новой минорной/мажорной версии
+# поменяйте "version" в package.json (например, на 1.1.0).
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+    paths-ignore: ['**.md', 'LICENSE', 'docs/**', '.github/ISSUE_TEMPLATE/**', '.github/workflows/screenshots.yml', 'src/main/screenshots.js']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  # выпуски выполняются строго по очереди, чтобы номера не пересекались
+  group: ${{ github.event_name == 'pull_request' && format('pr-{0}', github.ref) || 'release' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: Unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm test
+
+  build:
+    name: Windows build (setup.exe)
+    needs: test
+    runs-on: windows-latest
+    env:
+      DO_RELEASE: ${{ github.event_name != 'pull_request' && !contains(github.event.head_commit.message, '[skip release]') }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Smoke test PowerShell collectors on real Windows
+        run: npm run smoke
+      - name: Assign release number
+        shell: pwsh
+        run: |
+          git fetch --tags --force --quiet
+          if ($env:GITHUB_REF -like 'refs/tags/v*') { $v = $env:GITHUB_REF_NAME.Substring(1) }
+          else { $v = (node scripts/next-version.js).Trim() }
+          if (-not $v) { throw 'version not computed' }
+          Write-Host "Release version: $v"
+          "APP_VERSION=$v" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          npm version $v --no-git-tag-version --allow-same-version
+          "### 1С-Доктор $v" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+      - name: Build NSIS installer
+        run: npm run dist
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Stable download name
+        shell: pwsh
+        run: Copy-Item "dist/1C-Doktor-Setup-$env:APP_VERSION.exe" "dist/1C-Doktor-Setup.exe"
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: 1C-Doktor-Setup-${{ env.APP_VERSION }}
+          path: |
+            dist/1C-Doktor-Setup-*.exe
+            dist/*.blockmap
+          if-no-files-found: error
+      - name: Publish GitHub release
+        if: env.DO_RELEASE == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.APP_VERSION }}
+          target_commitish: ${{ github.sha }}
+          name: 1С-Доктор ${{ env.APP_VERSION }}
+          files: |
+            dist/1C-Doktor-Setup-${{ env.APP_VERSION }}.exe
+            dist/1C-Doktor-Setup.exe
+          generate_release_notes: true
+          make_latest: 'true'
+      - name: Release link
+        if: env.DO_RELEASE == 'true'
+        shell: pwsh
+        run: |
+          $url = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/releases/tag/v$env:APP_VERSION"
+          Write-Host $url
+          "Выпуск: $url" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8

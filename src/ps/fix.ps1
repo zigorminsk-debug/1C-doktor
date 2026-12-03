@@ -1,0 +1,165 @@
+# 1C-Doktor: applies optimization actions. Input: JSON file { items: [ { id, action, params } ] }.
+# NOTE: keep this file ASCII-only (Windows PowerShell 5.1 compatibility).
+param(
+    [Parameter(Mandatory = $true)][string]$InputFile,
+    [Parameter(Mandatory = $true)][string]$OutFile
+)
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+
+function Write-JsonFile($obj, [string]$path) {
+    $json = ConvertTo-Json -InputObject $obj -Depth 8 -Compress
+    [IO.File]::WriteAllText($path, $json, (New-Object Text.UTF8Encoding($false)))
+}
+
+function Test-1CRunning {
+    return [bool](Get-Process -Name '1cv8', '1cv8c', '1cv8s' -ErrorAction SilentlyContinue)
+}
+
+function Stamp { return (Get-Date).ToString('yyyyMMdd-HHmmss') }
+
+function Remove-Tree([string]$path) {
+    $freed = [int64]0
+    $failed = 0
+    if (-not (Test-Path -LiteralPath $path)) { return @{ freed = 0; failed = 0 } }
+    foreach ($f in (Get-ChildItem -LiteralPath $path -Recurse -Force -File -ErrorAction SilentlyContinue)) {
+        $len = $f.Length
+        try { Remove-Item -LiteralPath $f.FullName -Force -ErrorAction Stop; $freed += $len } catch { $failed++ }
+    }
+    try { Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction Stop } catch { $failed++ }
+    return @{ freed = $freed; failed = $failed }
+}
+
+function Action-ClearCache($p) {
+    if (Test-1CRunning) { throw 'Close all 1C:Enterprise windows before clearing the cache (1C_RUNNING)' }
+    $guidRe = '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+    $ids = @()
+    if ($p.ids) { $ids = @($p.ids | ForEach-Object { ([string]$_).ToLowerInvariant() }) }
+    $freed = [int64]0; $removed = 0; $failed = 0
+    foreach ($root in @("$env:APPDATA\1C\1cv8", "$env:LOCALAPPDATA\1C\1cv8")) {
+        foreach ($d in (Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue)) {
+            if ($d.Name -notmatch $guidRe) { continue }
+            if ($ids.Count -gt 0 -and ($ids -notcontains $d.Name.ToLowerInvariant())) { continue }
+            $r = Remove-Tree $d.FullName
+            $freed += $r.freed; $failed += $r.failed; $removed++
+        }
+    }
+    return @{ message = "removed=$removed freed=$freed failed=$failed"; freed = $freed; removed = $removed; failed = $failed }
+}
+
+function Action-CleanTemp($p) {
+    $hours = 24
+    if ($p.olderThanHours) { $hours = [int]$p.olderThanHours }
+    $limit = (Get-Date).AddHours(-$hours)
+    $freed = [int64]0; $removed = 0; $failed = 0
+    foreach ($f in (Get-ChildItem -LiteralPath $env:TEMP -Recurse -Force -File -ErrorAction SilentlyContinue)) {
+        if ($f.LastWriteTime -gt $limit) { continue }
+        $len = $f.Length
+        try { Remove-Item -LiteralPath $f.FullName -Force -ErrorAction Stop; $freed += $len; $removed++ } catch { $failed++ }
+    }
+    # remove empty folders
+    foreach ($d in (Get-ChildItem -LiteralPath $env:TEMP -Recurse -Force -Directory -ErrorAction SilentlyContinue | Sort-Object { $_.FullName.Length } -Descending)) {
+        try { if (-not (Get-ChildItem -LiteralPath $d.FullName -Force -ErrorAction Stop)) { Remove-Item -LiteralPath $d.FullName -Force -ErrorAction Stop } } catch {}
+    }
+    return @{ message = "removed=$removed freed=$freed failed=$failed"; freed = $freed; removed = $removed; failed = $failed }
+}
+
+function Action-PowerHigh($p) {
+    $high = '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c'
+    & powercfg.exe /setactive $high 2>$null | Out-Null
+    if ($LASTEXITCODE -eq 0) { return @{ message = "active=$high" } }
+    # plan hidden (Modern Standby systems) - duplicate it
+    $out = (& powercfg.exe /duplicatescheme $high) -join ' '
+    if ($out -match '([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})') {
+        $g = $Matches[1]
+        & powercfg.exe /setactive $g | Out-Null
+        if ($LASTEXITCODE -eq 0) { return @{ message = "active=$g" } }
+    }
+    # last resort: set the "best performance" overlay of the balanced plan
+    try {
+        & powercfg.exe /overlaysetactive 'ded574b5-45a0-4f42-8737-46345c09c238' 2>$null | Out-Null
+        if ($LASTEXITCODE -eq 0) { return @{ message = 'overlay=best-performance' } }
+    } catch {}
+    throw 'Unable to activate High performance power plan'
+}
+
+function Action-DefenderExclusions($p) {
+    $paths = @($p.paths | Where-Object { $_ })
+    $procs = @($p.processes | Where-Object { $_ })
+    if ($paths.Count -gt 0) { Add-MpPreference -ExclusionPath $paths }
+    if ($procs.Count -gt 0) { Add-MpPreference -ExclusionProcess $procs }
+    return @{ message = "paths=$($paths.Count) processes=$($procs.Count)" }
+}
+
+function Action-DisableTechLog($p) {
+    $done = @()
+    foreach ($f in @($p.files)) {
+        $f = [string]$f
+        if (-not (Test-Path -LiteralPath $f)) { continue }
+        $dst = "$f.disabled-$(Stamp)"
+        Move-Item -LiteralPath $f -Destination $dst -Force
+        $done += $dst
+    }
+    return @{ message = "disabled=$($done.Count)"; backups = $done }
+}
+
+function Set-CfgValue([string]$file, [string]$key, [string]$value) {
+    $dir = Split-Path $file -Parent
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    $lines = @()
+    $bom = $true
+    $backup = $null
+    if (Test-Path -LiteralPath $file) {
+        $bytes = [IO.File]::ReadAllBytes($file)
+        $bom = ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF)
+        $backup = "$file.bak-$(Stamp)"
+        Copy-Item -LiteralPath $file -Destination $backup -Force
+        $lines = @([IO.File]::ReadAllText($file) -split "`r?`n")
+    }
+    $found = $false
+    $out = New-Object System.Collections.ArrayList
+    foreach ($l in $lines) {
+        if ($l -match ('^\s*' + [regex]::Escape($key) + '\s*=')) {
+            if (-not $found) { [void]$out.Add("$key=$value"); $found = $true }
+        } else { [void]$out.Add($l) }
+    }
+    while ($out.Count -gt 0 -and [string]::IsNullOrWhiteSpace([string]$out[$out.Count - 1])) { $out.RemoveAt($out.Count - 1) }
+    if (-not $found) { [void]$out.Add("$key=$value") }
+    $text = ($out -join "`r`n") + "`r`n"
+    [IO.File]::WriteAllText($file, $text, (New-Object Text.UTF8Encoding($bom)))
+    return $backup
+}
+
+function Action-SetConf($p) {
+    $backups = @()
+    foreach ($f in @($p.files)) {
+        $b = Set-CfgValue ([string]$f) ([string]$p.key) ([string]$p.value)
+        if ($b) { $backups += $b }
+    }
+    return @{ message = "files=$(@($p.files).Count)"; backups = $backups }
+}
+
+
+$inp = [IO.File]::ReadAllText($InputFile) | ConvertFrom-Json
+$results = New-Object System.Collections.ArrayList
+foreach ($item in @($inp.items)) {
+    $r = @{ id = [string]$item.id; action = [string]$item.action; ok = $false }
+    try {
+        $res = $null
+        switch ([string]$item.action) {
+            'clear_cache'         { $res = Action-ClearCache $item.params }
+            'clean_temp'          { $res = Action-CleanTemp $item.params }
+            'power_high'          { $res = Action-PowerHigh $item.params }
+            'defender_exclusions' { $res = Action-DefenderExclusions $item.params }
+            'disable_techlog'     { $res = Action-DisableTechLog $item.params }
+            'set_conf'            { $res = Action-SetConf $item.params }
+            default               { throw "Unknown action: $($item.action)" }
+        }
+        $r.ok = $true
+        $r.result = $res
+    } catch {
+        $r.error = $_.Exception.Message
+    }
+    [void]$results.Add($r)
+}
+Write-JsonFile @($results) $OutFile

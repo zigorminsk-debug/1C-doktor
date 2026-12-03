@@ -1,0 +1,20 @@
+name: 💡 Предложение
+description: Новая проверка, исправление или улучшение
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Какую проблему решает
+      description: Например, «1С медленно запускается из-за …, программа это не находит».
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Предлагаемое решение
+  - type: textarea
+    id: context
+    attributes:
+      label: Дополнительно
+      description: Ссылки на документацию 1С, ИТС, примеры настроек.
