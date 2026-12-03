@@ -284,3 +284,5 @@ canvas { width: 100%; display: block; }
 .x-btn { background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 15px; }
 .x-btn:hover { color: var(--red); }
 @media (max-width: 1100px) { .srv-form { grid-template-columns: 1fr 1fr; } }
+.tbl th.num { text-align: right; }
+.tbl td .tag { margin-left: 6px; }

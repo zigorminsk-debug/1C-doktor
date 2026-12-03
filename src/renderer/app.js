@@ -824,14 +824,14 @@
     const ss = sm.sessions;
     $('#skSess').textContent = ss ? ss.total : '—';
     $('#skSessSub').textContent = ss ? `пользователей ${ss.users}, фоновых ${ss.background}${ss.blockedDbms + ss.blockedLs ? `, ждут блокировок ${ss.blockedDbms + ss.blockedLs}` : ''}` : '';
-    $('#skMem').textContent = `${fmtBytes(mem.rphostBytes || 0)} / ${fmtBytes(mem.sqlBytes || 0)}`;
+    $('#skMem').textContent = `${fmtBytes(mem.rphostBytes || 0).replace(/\s*ГБ$/, '')} / ${fmtBytes(mem.sqlBytes || 0)}`;
     $('#skMemSub').textContent = mem.totalMB ? `ОЗУ ${fmtBytes(mem.totalMB * 1048576)}, свободно ${fmtBytes((mem.freeMB || 0) * 1048576)}` : '';
     $('#skProblems').textContent = `${a.counts.critical + a.counts.warning}`;
     $('#skProblemsSub').textContent = `критичных: ${a.counts.critical}, предупреждений: ${a.counts.warning}, советов: ${a.counts.info}`;
     $('#srvRoles').textContent = `· ${sm.computer || ''} · ${(sm.roles || []).join(', ') || 'серверных ролей не найдено'} · ${fmtDate(r.finishedAt)}`;
     const f3 = (v) => (v === null || v === undefined ? '—' : Number(v).toFixed(3));
     $('#srvProcCard').classList.toggle('hidden', !procs.length);
-    $('#srvProcTable tbody').innerHTML = procs.map((p) => `<tr><td>${esc(p.pid)}${p.excessSec ? ' <span class="state err">превышение памяти</span>' : ''}</td><td>${esc(p.cluster)}</td>
+    $('#srvProcTable tbody').innerHTML = procs.map((p) => `<tr><td>${esc(p.pid)}${p.excessSec ? ' <span class="tag high">превышение памяти</span>' : ''}</td><td>${esc(p.cluster)}</td>
       <td class="num">${esc(fmtBytes(p.memoryBytes))}</td><td class="num">${esc(p.connections)}</td><td class="num${p.perf !== null && p.perf < 60 ? ' bad' : ''}">${esc(p.perf === null ? '—' : p.perf)}</td>
       <td class="num">${f3(p.callMs)}</td><td class="num">${f3(p.dbMs)}</td><td class="num">${f3(p.lockMs)}</td></tr>`).join('');
     const dbs = sm.databases || [];

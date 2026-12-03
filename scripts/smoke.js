@@ -227,8 +227,10 @@ const notice = (text, quiet) => { console.log(text); if (gha && !quiet) console.
     const pr = await backend.launch({ exe: pwsh, args: `-NoProfile -Command "[Environment]::CommandLine | Out-File -Encoding utf8 '${out}'"` });
     notice(`pid=${pr.pid} startedAt-t0=${pr.startedAt - t0}ms`, true);
     assert.ok(pr.pid > 0, 'pid');
-    for (let i = 0; i < 60 && !fs.existsSync(out); i++) await new Promise((r) => setTimeout(r, 500));
-    const cl = fs.readFileSync(out, 'utf8').replace(/^\ufeff/, '').trim();
+    // файл появляется раньше, чем pwsh допишет содержимое, — ждём сам текст
+    const readCl = () => { try { return fs.readFileSync(out, 'utf8').replace(/^\ufeff/, '').trim(); } catch (e) { return ''; } };
+    let cl = '';
+    for (let i = 0; i < 90 && !(cl = readCl()).includes('Out-File'); i++) await new Promise((r) => setTimeout(r, 500));
     notice(cl);
     assert.ok(cl.includes('Out-File'), 'аргументы переданы');
   } else {
