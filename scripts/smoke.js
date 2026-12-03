@@ -61,6 +61,10 @@ const notice = (text, quiet) => { console.log(text); if (gha && !quiet) console.
   assert.ok(c.searchIndex && Array.isArray(c.searchIndex.rules), 'collect.searchIndex');
   assert.ok((c.searchIndex.paths || []).some((x) => x.role === 'base' && x.exists && typeof x.notIndexed === 'boolean'), 'searchIndex: база найдена');
   assert.ok(c.exploit && Array.isArray(c.exploit.ifeo), 'collect.exploit');
+  assert.ok(c.tuning && Array.isArray(c.tuning.writeCache), 'collect.tuning');
+  assert.ok(c.tuning.sysMain && c.tuning.tcpAutoTuning && c.tuning.dnsCache, 'tuning: SysMain, TCP, DNS: ' + JSON.stringify(c.tuning));
+  assert.ok(!(c.errors || []).some((e) => /^tuning/.test(e)), 'tuning без ошибок');
+  notice('tuning: ' + JSON.stringify(c.tuning).slice(0, 3000));
   notice('extra2: ' + JSON.stringify({ searchIndex: c.searchIndex, exploit: c.exploit, power: c.power, dc: c.time.dc }).slice(0, 3500), true);
   notice('extra: ' + JSON.stringify({ printers: c.printers, proxy: c.proxy, time: c.time, netFolders: c.netFolders, smb: c.smb, events: c.events, smart: c.smart, memoryModules: c.memoryModules, sessions: c.sessions, defenderExtra: c.defenderExtra, errors: c.errors }).slice(0, 3500));
   const fb = c.bases.find((b) => b.id === 'a');
@@ -186,6 +190,25 @@ const notice = (text, quiet) => { console.log(text); if (gha && !quiet) console.
   assert.ok(res.find((r) => r.id === '2').ok && !fs.existsSync(logcfg), 'disable_techlog');
   assert.ok(res.find((r) => r.id === '3').ok, 'clean_temp');
   assert.strictEqual(res.find((r) => r.id === '4').ok, false, 'неизвестное действие -> ошибка');
+
+  step('fix.ps1: настройка Windows (v1.4)');
+  {
+    // одноразовая ВМ CI: безопасно применить все действия и проверить, что collect.ps1 видит результат
+    const items = ['sysmain_on', 'tcp_autotuning', 'ntfs_lastaccess', 'power_throttling_off', 'dnscache_on'].map((a) => ({ id: a, action: a, params: {} }));
+    const tr = await ps.runJson('fix.ps1', { items }, 120000);
+    notice('tuning fix: ' + JSON.stringify(tr));
+    for (const a of ['tcp_autotuning', 'ntfs_lastaccess', 'power_throttling_off', 'dnscache_on']) {
+      const r = tr.find((x) => x.id === a);
+      assert.ok(r && r.ok, a + ': ' + (r && r.error));
+    }
+    const c2 = await ps.runJson('collect.ps1', { bases: [] }, 300000);
+    const t2 = c2.tuning || {};
+    notice('tuning after fix: ' + JSON.stringify(t2).slice(0, 2000), true);
+    assert.strictEqual(String(t2.tcpAutoTuning).toLowerCase(), 'normal', 'autotuning=normal');
+    assert.ok(t2.lastAccess && t2.lastAccess.disabled, 'lastAccess disabled');
+    assert.strictEqual(t2.powerThrottlingOff, true, 'PowerThrottlingOff');
+    assert.strictEqual(t2.dnsCache && t2.dnsCache.start, 2, 'Dnscache Start=2');
+  }
 
   step('fix.ps1: временный технологический журнал (techlog_on / techlog_off)');
   {

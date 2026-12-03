@@ -1,6 +1,6 @@
 'use strict';
 /** Автономный HTML-отчёт по проверке сервера 1С и СУБД */
-const { fmtBytes, fmtMs } = require('./format');
+const { fmtBytes, fmtMs, developerFooterHtml } = require('./format');
 
 function esc(s) {
   return String(s === undefined || s === null ? '' : s)
@@ -71,6 +71,7 @@ ${f.details ? `<div class="det">${esc(f.details)}</div>` : ''}${f.recommendation
 <h2>Собранные параметры</h2>
 ${Object.keys(paramGroups).map((g) => `<div class="card"><div style="font-weight:600;margin-bottom:6px">${esc(g)}</div><table class="kv">${paramGroups[g].map((p) => `<tr><td>${esc(p.name)}</td><td>${esc(p.value)}</td></tr>`).join('')}</table></div>`).join('')}
 ${r.fixes && r.fixes.length ? `<h2>Применённые исправления</h2><div class="card"><table class="kv">${r.fixes.map((x) => `<tr><td>${esc(x.label || x.action)}</td><td>${x.ok ? 'выполнено' : 'ошибка: ' + esc(x.error)}</td></tr>`).join('')}</table></div>` : ''}
+${developerFooterHtml()}
 </div></body></html>`;
 }
 

@@ -124,7 +124,7 @@ class DemoBackend {
       techLogDirs: (input.techLogDirs || []).map((p) => ({ path: p, exists: true, bytes: 1.9 * 1024 ** 3, files: 2400 })),
       bases,
       topMemory: [{ name: 'chrome', pid: 4120, wsMB: 1450 }, { name: 'Telegram', pid: 5120, wsMB: 410 }, { name: 'MsMpEng', pid: 3000, wsMB: 260 }],
-      processCount: 212, startupItems: 14, servicesState: { wsearch: 'Running', sysmain: 'Running' }, durationMs: 1800,
+      processCount: 212, startupItems: 14, servicesState: { wsearch: 'Running', sysmain: this.applied.has('sysmain_on') ? 'Running' : 'Stopped' }, durationMs: 1800,
       printers: { count: 5, listMs: 380, default: { name: '\\\\office-pc\\HP LaserJet 1020', network: true, offline: false, target: 'office-pc', targetPort: 445, reach: { ok: false, error: 'timeout' } } },
       proxy: { enabled: false, server: '', autoConfigUrl: '', autoDetect: true, wpad: { found: false, ms: 1900 }, winhttp: { proxy: '', direct: true } },
       time: { service: 'Running', domain: false, checks: [{ server: 'time.windows.com', ok: true, offsetMs: 1240, rttMs: 38 }] },
@@ -147,6 +147,19 @@ class DemoBackend {
       },
       exploit: { ifeo: [], system: { forceRelocate: 'NOTSET', bottomUp: 'NOTSET', dep: 'NOTSET', cfg: 'NOTSET', sehop: 'NOTSET' } },
       defenderExtra: { controlledFolderAccess: 0, allowedApps: [] },
+      tuning: {
+        sysMain: this.applied.has('sysmain_on') ? { status: 'Running', startType: 'Automatic' } : { status: 'Stopped', startType: 'Disabled' },
+        prefetcher: this.applied.has('sysmain_on') ? 3 : 0,
+        lastAccess: { raw: 2147483650, systemManaged: true, disabled: false },
+        tcpAutoTuning: this.applied.has('tcp_autotuning') ? 'Normal' : 'Disabled',
+        powerThrottlingOff: false,
+        dnsCache: { start: 2, status: 'Running' },
+        writeCache: [
+          { disk: 0, model: 'KINGSTON SA2000M8250G', letters: ['C'], cacheEnabled: true, powerProtected: false },
+          { disk: 1, model: 'WDC WD10EZEX', letters: ['D'], cacheEnabled: true, powerProtected: false },
+        ],
+        vbs: { status: 0, running: [] },
+      },
     };
   }
 

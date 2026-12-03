@@ -34,14 +34,21 @@ function baseArgs() {
   return ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass'];
 }
 
+/** Декодирование UTF-8 на уровне потока: многобайтные символы, разрезанные границей блока, не портятся */
+function utf8Streams(child) {
+  if (child.stdout) child.stdout.setEncoding('utf8');
+  if (child.stderr) child.stderr.setEncoding('utf8');
+}
+
 function run(name, args, timeoutMs = 180000) {
   const script = materialize(name);
   return new Promise((resolve) => {
     const child = spawn(PS_EXE, [...baseArgs(), '-File', script, ...args], { windowsHide: true });
+    utf8Streams(child);
     let stdout = '', stderr = '';
     const timer = setTimeout(() => { try { child.kill(); } catch (e) { /* ignore */ } }, timeoutMs);
-    child.stdout.on('data', (d) => { stdout += d.toString('utf8'); });
-    child.stderr.on('data', (d) => { stderr += d.toString('utf8'); });
+    child.stdout.on('data', (d) => { stdout += d; });
+    child.stderr.on('data', (d) => { stderr += d; });
     child.on('error', (err) => { clearTimeout(timer); resolve({ code: -1, stdout, stderr: String(err) }); });
     child.on('close', (code) => { clearTimeout(timer); resolve({ code, stdout, stderr }); });
   });
@@ -88,9 +95,10 @@ async function runJsonElevated(name, input, timeoutMs = 600000) {
   const outer = `try { $p = Start-Process -FilePath ${psQuote(PS_EXE)} -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList ${psQuote(innerArgs)}; exit $p.ExitCode } catch { Write-Error $_.Exception.Message; exit 1223 }`;
   const res = await new Promise((resolve) => {
     const child = spawn(PS_EXE, [...baseArgs(), '-EncodedCommand', encode(outer)], { windowsHide: true });
+    utf8Streams(child);
     let stderr = '';
     const timer = setTimeout(() => { try { child.kill(); } catch (e) { /* ignore */ } }, timeoutMs);
-    child.stderr.on('data', (d) => { stderr += d.toString('utf8'); });
+    child.stderr.on('data', (d) => { stderr += d; });
     child.on('error', (err) => { clearTimeout(timer); resolve({ code: -1, stderr: String(err) }); });
     child.on('close', (code) => { clearTimeout(timer); resolve({ code, stderr }); });
   });
@@ -115,12 +123,13 @@ async function runJsonElevated(name, input, timeoutMs = 600000) {
 function stream(name, args, onLine, onExit) {
   const script = materialize(name);
   const child = spawn(PS_EXE, [...baseArgs(), '-File', script, ...args], { windowsHide: true });
+  utf8Streams(child);
   let buf = '';
   let errTail = '';
   let otherTail = '';
   const keep = (acc, add) => (acc + add).slice(-4000);
   child.stdout.on('data', (d) => {
-    buf += d.toString('utf8');
+    buf += d;
     let idx;
     while ((idx = buf.indexOf('\n')) >= 0) {
       const line = buf.slice(0, idx).trim();
@@ -130,7 +139,7 @@ function stream(name, args, onLine, onExit) {
       try { onLine(JSON.parse(line)); } catch (e) { otherTail = keep(otherTail, line.slice(0, 300) + '\n'); }
     }
   });
-  child.stderr.on('data', (d) => { errTail = keep(errTail, d.toString('utf8')); });
+  child.stderr.on('data', (d) => { errTail = keep(errTail, d); });
   let exited = false;
   const done = (code) => {
     if (exited) return;
@@ -156,9 +165,10 @@ function startProcess(exe, args, cwd) {
   ].join('; ');
   return new Promise((resolve, reject) => {
     const child = spawn(PS_EXE, [...baseArgs(), '-EncodedCommand', encode(cmd)], { windowsHide: true });
+    utf8Streams(child);
     let out = '', err = '';
-    child.stdout.on('data', (d) => { out += d.toString('utf8'); });
-    child.stderr.on('data', (d) => { err += d.toString('utf8'); });
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { err += d; });
     child.on('error', reject);
     child.on('close', () => {
       const m = /PID:(\d+)\|(\d+)/.exec(out);
@@ -173,6 +183,7 @@ function closeProcessWindow(pid) {
   const cmd = `$p = Get-Process -Id ${Number(pid)} -ErrorAction SilentlyContinue; if ($p) { [void]$p.CloseMainWindow() }`;
   return new Promise((resolve) => {
     const child = spawn(PS_EXE, [...baseArgs(), '-EncodedCommand', encode(cmd)], { windowsHide: true });
+    utf8Streams(child);
     child.on('close', () => resolve());
     child.on('error', () => resolve());
   });

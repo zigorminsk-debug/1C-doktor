@@ -172,6 +172,7 @@ try {
         if ($d.type -ne 'network') {
             try {
                 $part = Get-Partition -DriveLetter $letter -ErrorAction Stop | Select-Object -First 1
+                $d.diskNumber = [int]$part.DiskNumber
                 $info = $physical[[string]$part.DiskNumber]
                 if ($info) {
                     $d.media = $info.media; $d.bus = $info.bus; $d.model = $info.model; $d.health = $info.health
@@ -827,6 +828,77 @@ try {
     } catch {}
     $result.exploit = $ep
 } catch { $result.errors += "exploit: $($_.Exception.Message)" }
+
+# ---------------- Windows performance tuning (v1.4) ----------------
+try {
+    $tn = @{}
+    # SysMain (Superfetch) and Prefetch
+    $sm = Get-Service -Name SysMain -ErrorAction SilentlyContinue
+    if ($sm) { $tn.sysMain = @{ status = [string]$sm.Status; startType = [string]$sm.StartType } }
+    try {
+        $pf = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters' -ErrorAction Stop
+        if ($null -ne $pf.EnablePrefetcher) { $tn.prefetcher = [int]$pf.EnablePrefetcher }
+    } catch {}
+    # NTFS last access time updates (bit 31 = system managed, bit 0 = disabled)
+    try {
+        $fsk = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -ErrorAction Stop
+        if ($null -ne $fsk.NtfsDisableLastAccessUpdate) {
+            $raw = [int64]$fsk.NtfsDisableLastAccessUpdate
+            if ($raw -lt 0) { $raw = $raw + 4294967296 }
+            $tn.lastAccess = @{ raw = $raw; systemManaged = [bool]($raw -band [int64]2147483648); disabled = [bool]($raw -band 1) }
+        }
+    } catch {}
+    # TCP receive window auto-tuning
+    try {
+        $ts = Get-NetTCPSetting -SettingName Internet -ErrorAction Stop | Select-Object -First 1
+        if ($ts -and $ts.AutoTuningLevelLocal) { $tn.tcpAutoTuning = [string]$ts.AutoTuningLevelLocal }
+    } catch {}
+    if (-not $tn.tcpAutoTuning) {
+        try {
+            $ng = (& netsh.exe int tcp show global) -join "`n"
+            if ($ng -match '(?im)^.*auto-?tuning[^:]*:\s*(\w+)') { $tn.tcpAutoTuning = $Matches[1] }
+        } catch {}
+    }
+    # power throttling (EcoQoS) switch
+    try {
+        $pt = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Power\PowerThrottling' -ErrorAction Stop
+        if ($null -ne $pt.PowerThrottlingOff) { $tn.powerThrottlingOff = ([int]$pt.PowerThrottlingOff -eq 1) }
+    } catch {}
+    if ($null -eq $tn.powerThrottlingOff) { $tn.powerThrottlingOff = $false }
+    # DNS client service
+    try {
+        $dc = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\Dnscache' -ErrorAction Stop
+        $dsv = Get-Service -Name Dnscache -ErrorAction SilentlyContinue
+        $tn.dnsCache = @{ start = [int]$dc.Start; status = $(if ($dsv) { [string]$dsv.Status } else { '' }) }
+    } catch {}
+    # disk write cache (physical disks that hold local volumes)
+    $wc = @()
+    try {
+        $letters = @{}
+        foreach ($dd in @($result.disks)) {
+            if ($dd -and $null -ne $dd.diskNumber -and $dd.type -eq 'local') {
+                $k = [string]$dd.diskNumber
+                if (-not $letters.ContainsKey($k)) { $letters[$k] = @() }
+                $letters[$k] += $dd.letter
+            }
+        }
+        foreach ($pd in (Get-PhysicalDisk -ErrorAction SilentlyContinue)) {
+            $k = [string]$pd.DeviceId
+            if (-not $letters.ContainsKey($k)) { continue }
+            try {
+                $ap = Get-StorageAdvancedProperty -PhysicalDisk $pd -ErrorAction Stop
+                $wc += @{ disk = [int]$pd.DeviceId; model = [string]$pd.FriendlyName; letters = @($letters[$k]); cacheEnabled = $ap.IsDeviceCacheEnabled; powerProtected = $ap.IsPowerProtected }
+            } catch {}
+        }
+    } catch {}
+    $tn.writeCache = $wc
+    # virtualization based security / memory integrity (HVCI)
+    try {
+        $dg = Get-CimInstance -Namespace 'root\Microsoft\Windows\DeviceGuard' -ClassName Win32_DeviceGuard -ErrorAction Stop
+        if ($dg) { $tn.vbs = @{ status = [int]$dg.VirtualizationBasedSecurityStatus; running = @($dg.SecurityServicesRunning | ForEach-Object { [int]$_ }) } }
+    } catch {}
+    $result.tuning = $tn
+} catch { $result.errors += "tuning: $($_.Exception.Message)" }
 
 $result.durationMs = [math]::Round($sw.Elapsed.TotalMilliseconds)
 Write-JsonFile $result $OutFile

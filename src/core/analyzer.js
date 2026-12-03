@@ -6,6 +6,7 @@
 const { parseKeyValue, parseLogcfg, parseNethasp, compareVersions } = require('./parsers');
 const { fmtBytes, fmtMs, fmtMB } = require('./format');
 const { analyzeExtra } = require('./checks-extra');
+const { analyzeTuning } = require('./checks-tuning');
 
 const GB = 1024 ** 3;
 const MB = 1024 ** 2;
@@ -923,6 +924,7 @@ function analyze(input) {
 
   // ======================== ДОПОЛНИТЕЛЬНЫЕ ПРОВЕРКИ ========================
   analyzeExtra({ c, d, selBase, selInstall, bases, add, param });
+  analyzeTuning({ c, d, selBase, bases, add, param });
 
   // ======================== ИТОГ ========================
   findings.sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity] || IMPACT_ORDER[a.impact] - IMPACT_ORDER[b.impact]);

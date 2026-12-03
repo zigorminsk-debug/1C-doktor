@@ -3,7 +3,7 @@
  * Сводный отчёт по нескольким компьютерам: импорт JSON-выгрузок 1С-Доктора
  * (результат проверки/замера, проверка сервера или пакет «этот компьютер»), сравнение и HTML-отчёт.
  */
-const { fmtBytes, fmtMs } = require('./format');
+const { fmtBytes, fmtMs, developerFooterHtml } = require('./format');
 const { CSS, esc } = require('./server-report');
 
 const EXPORT_KIND = '1c-doktor-export';
@@ -234,6 +234,7 @@ ${(sum.commonProblems || []).length ? `<h2>Проблемы по частоте<
 ${sum.commonProblems.map((p) => `<tr><td><span style="color:${SEVC[p.severity]}">●</span> ${esc(p.title)}</td><td class="small">${esc(p.category)}</td><td class="num">${esc(p.computers.length)}</td><td class="small">${esc(p.computers.join(', '))}</td></tr>`).join('')}
 </table></div>` : ''}
 ${(sum.clients || []).map((r) => r.problems.length ? `<h2>${esc(r.computer)} — проблемы</h2>${r.problems.map((p) => `<div class="f" style="border-color:${SEVC[p.severity]}"><div class="t">${esc(p.title)}</div><div class="det">${esc(p.category)}</div></div>`).join('')}` : '').join('')}
+${developerFooterHtml()}
 </div></body></html>`;
 }
 

@@ -95,6 +95,12 @@ async function run(win, dir) {
   await sleep(1200);
   await js(`document.querySelector('.main').scrollTop = 0; true`);
   await shot('11-fleet');
+
+  // 10. О программе и разработчик
+  await click('.nav-item[data-view="about"]');
+  await sleep(500);
+  await scrollTo('#devCard');
+  await shot('12-developer');
 }
 
 module.exports = { run };

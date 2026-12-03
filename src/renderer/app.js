@@ -564,7 +564,8 @@
         if (r.ok) ok++; else bad++;
       }
       for (const f of findings) if (state.fixState[f.id].status === 'running') state.fixState[f.id] = { status: 'err', message: 'нет ответа' };
-      if (ok) toast(`Выполнено исправлений: ${ok}. Повторите замер, чтобы оценить ускорение.`, 'ok', 7000);
+      const reboot = res.some((r) => r.ok && r.result && r.result.reboot);
+      if (ok) toast(`Выполнено исправлений: ${ok}. ` + (reboot ? 'Часть изменений вступит в силу после перезагрузки Windows.' : 'Повторите замер, чтобы оценить ускорение.'), reboot ? 'warn' : 'ok', 8000);
       if (bad) toast(`Не удалось выполнить: ${bad}. Подробности — в карточках.`, 'err', 7000);
       if (ok) $('#rerunBtn').classList.replace('ghost', 'primary');
     } catch (e) {
@@ -1043,12 +1044,25 @@
   // для автоматических скриншотов и демо
   window.__fleetLoad = async (objs) => { for (const o of objs) fleetAdd(o.data, o.name); await fleetRefresh(); };
 
+  // ------------------------------------------------------------ внешние ссылки (сайт, почта, телефон, карта)
+  const EXTERNAL = /^(https?:|mailto:|tel:)/i;
+  document.addEventListener('click', (e) => {
+    const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+    if (!a) return;
+    const href = a.getAttribute('href') || '';
+    if (!EXTERNAL.test(href)) return;
+    e.preventDefault();
+    Promise.resolve(api.openExternal(href)).catch(() => toast('Не удалось открыть ссылку: ' + href, 'err', 6000));
+  });
+
   // ------------------------------------------------------------ init
   (async function init() {
     try {
       state.info = await api.info();
       $('#appVersion').textContent = 'Версия ' + state.info.version;
       $('#aboutVersion').textContent = 'v' + state.info.version;
+      const sup = $('#devMailSupport');
+      if (sup) sup.setAttribute('href', 'mailto:info@csl.by?subject=' + encodeURIComponent(`1С-Доктор ${state.info.version}: вопрос по программе`));
       if (state.info.demo) {
         $('#envBadge').classList.remove('hidden');
         $('#envBadge').title = 'Работа с имитацией: компьютер, 1С и замеры смоделированы';

@@ -1,4 +1,5 @@
 'use strict';
+const { developerFooterHtml } = require('./format');
 /** Автономный HTML-отчёт фонового наблюдения за период */
 
 function esc(s) {
@@ -22,7 +23,6 @@ function lineSvg(series, key, color, opts) {
 
 function buildWatchReport(rep, appVersion) {
   const t = rep.totals || {};
-  const ev = t.events || {};
   const from = rep.from ? new Date(rep.from).toLocaleString('ru-RU') : '—';
   const to = rep.to ? new Date(rep.to).toLocaleString('ru-RU') : '—';
   const hours = (rep.hours || []).filter((h) => h.cpu !== null || h.events);
@@ -68,6 +68,7 @@ ${(rep.days || []).map((d) => `<tr><td>${esc(dayRu(d.day))}</td><td>${Math.round
 ${(rep.events || []).slice().reverse().map((e) => `<tr><td>${esc(new Date(e.t).toLocaleString('ru-RU'))}</td><td>${esc(e.title || e.type)}</td><td>${esc(e.text || '')}</td></tr>`).join('') || '<tr><td colspan="3" class="muted">Событий нет</td></tr>'}
 </tbody></table></div>
 <p class="muted">Сокращения событий: freeze — зависание, mem32 — предел памяти 32-битного клиента, memgrowth — рост памяти, cpu/disk — длительная высокая нагрузка, lowmem — нехватка памяти, latency/netfail — сеть до сервера.</p>
+${developerFooterHtml()}
 </div></body></html>`;
 }
 

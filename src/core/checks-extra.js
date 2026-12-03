@@ -4,7 +4,7 @@
  * версия сервера 1С, журналы Windows, SMART/TRIM, модули памяти, сеансы RDP,
  * контролируемый доступ к папкам, параметры базы в списке ibases.v8i.
  */
-const { fmtBytes, fmtMs, fmtMB } = require('./format');
+const { fmtMs, fmtMB } = require('./format');
 
 const DISK_EVENT_TEXT = {
   7: 'повреждённый блок (bad block)', 11: 'ошибка контроллера', 51: 'ошибка при подкачке страниц', 55: 'повреждение файловой системы NTFS',

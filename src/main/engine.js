@@ -240,6 +240,8 @@ class Engine {
     s.techlog = s.opts.techlog ? await this.techlogOn(s) : null;
     try {
       for (let i = 0; i < runsWanted; i++) {
+        // отмена до появления трекера (например, во время включения техжурнала) — 1С не запускаем
+        if (s.cancelled) break;
         if (i > 0) {
           this.log(`Пауза перед запуском ${i + 1} из ${runsWanted}…`);
           await this.waitSamples(s, 3, 8000);

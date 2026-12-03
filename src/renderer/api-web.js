@@ -32,7 +32,7 @@
     getResult: (id) => call('getResult', id),
     pickFolder: async () => window.prompt('Каталог файловой информационной базы:', 'D:\\Bases\\Buh'),
     exportReport: async (id) => { window.open('api/report/' + encodeURIComponent(id), '_blank'); return 'отчёт открыт в новой вкладке'; },
-    openExternal: async (url) => { window.open(url, '_blank'); return true; },
+    openExternal: async (url) => { if (/^https?:/i.test(url)) window.open(url, '_blank', 'noopener'); else if (/^(mailto|tel):/i.test(url)) window.location.href = url; return true; },
     watchStatus: () => call('watchStatus'),
     watchStart: (k) => call('watchStart', k),
     watchStop: () => call('watchStop'),

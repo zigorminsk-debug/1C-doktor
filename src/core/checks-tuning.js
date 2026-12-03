@@ -1,0 +1,128 @@
+'use strict';
+/**
+ * Настройка Windows на максимальную производительность (v1.4):
+ * SysMain/Prefetch, автонастройка TCP, обновление времени доступа NTFS, регулирование мощности (EcoQoS),
+ * кэширование записи на диск, служба DNS-клиента, принудительный ASLR, целостность памяти (HVCI).
+ * Данные собирает collect.ps1 (секция tuning); исправления — fix.ps1.
+ */
+
+const SLOW_TCP = new Set(['disabled', 'highlyrestricted', 'restricted']);
+const START_TEXT = { Automatic: 'автоматически', AutomaticDelayedStart: 'автоматически (отложенный)', Manual: 'вручную', Disabled: 'отключена' };
+const TCP_TEXT = { disabled: 'отключена', highlyrestricted: 'сильно ограничена', restricted: 'ограничена', normal: 'обычная', experimental: 'экспериментальная' };
+
+function analyzeTuning({ c, d, selBase, bases, add, param }) {
+  const tn = c.tuning;
+  if (!tn) return;
+  const os = c.os || {};
+  const isServerOs = /server/i.test(os.caption || '');
+  const disks = c.disks || [];
+  const sysLetter = String(c.systemDrive || 'C').toUpperCase();
+  const sysDisk = disks.find((x) => String(x.letter).toUpperCase() === sysLetter) || null;
+  // буквы дисков, на которых лежат файловые базы
+  const baseLetters = new Set((c.bases || []).map((b) => b.letter || (b.drive && b.drive.letter)).filter(Boolean).map((l) => String(l).toUpperCase()));
+  const hddLetters = disks.filter((x) => x.type === 'local' && x.media === 'HDD').map((x) => String(x.letter).toUpperCase());
+  const hddInvolved = (sysDisk && sysDisk.media === 'HDD') || hddLetters.some((l) => baseLetters.has(l));
+  const allBases = bases || [];
+  const remote = (selBase && ['server', 'web'].includes(selBase.type)) || allBases.some((b) => ['server', 'web'].includes(b.type));
+  let issues = 0;
+  const found = (f) => { issues++; add(f); };
+
+  // ---------------- SysMain (Superfetch) и Prefetch
+  const sm = tn.sysMain;
+  const smOff = sm && (sm.startType === 'Disabled' || (sm.status !== 'Running' && sm.startType !== 'Automatic'));
+  const pfOff = tn.prefetcher === 0;
+  if (sm) param('Система', 'Служба SysMain (Superfetch)', `${sm.status === 'Running' ? 'работает' : 'остановлена'}, запуск: ${START_TEXT[sm.startType] || sm.startType || '—'}` + (pfOff ? '; Prefetch отключён' : ''));
+  if (!isServerOs && (smOff || pfOff)) {
+    found({ id: 'tune.sysmain_off', category: 'system', severity: hddInvolved ? 'warning' : 'info', impact: hddInvolved ? 'medium' : 'low',
+      title: smOff ? 'Служба SysMain (Superfetch) отключена' : 'Отключена предварительная загрузка программ (Prefetch)',
+      details: 'SysMain и Prefetch заранее загружают в память файлы часто запускаемых программ, в том числе платформы 1С. Их отключают «оптимизаторы» и старые советы для SSD, но на практике без них холодный запуск 1С медленнее'
+        + (hddInvolved ? ', особенно с жёсткого диска (HDD): платформа читает сотни DLL вразброс.' : '; на SSD разница меньше.'),
+      recommendation: 'Включите службу SysMain (тип запуска «Автоматически») и Prefetch (EnablePrefetcher = 3) — кнопкой ниже.',
+      fix: { action: 'sysmain_on', params: {}, admin: true, label: 'Включить SysMain и Prefetch' } });
+  }
+
+  // ---------------- автонастройка окна приёма TCP
+  const lvl = String(tn.tcpAutoTuning || '').toLowerCase();
+  if (lvl) param('Сеть', 'Автонастройка окна приёма TCP', TCP_TEXT[lvl] || tn.tcpAutoTuning);
+  if (SLOW_TCP.has(lvl)) {
+    found({ id: 'tune.tcp_autotuning', category: 'network', severity: remote ? 'warning' : 'info', impact: remote ? 'medium' : 'low',
+      title: `Автонастройка окна приёма TCP ${TCP_TEXT[lvl]}`,
+      details: 'Windows не увеличивает окно приёма TCP, поэтому скорость загрузки ограничена даже в быстрой сети. Это заметно при получении конфигурации и данных с сервера 1С, веб-сервера или по VPN: чем больше задержка, тем медленнее загрузка.'
+        + (remote ? ' У вас есть клиент-серверные или веб-базы.' : ''),
+      recommendation: 'Верните стандартный режим: netsh int tcp set global autotuninglevel=normal — кнопкой ниже.',
+      fix: { action: 'tcp_autotuning', params: {}, admin: true, label: 'Включить автонастройку TCP' } });
+  }
+
+  // ---------------- обновление времени последнего доступа NTFS
+  const la = tn.lastAccess;
+  if (la) param('Диски', 'Обновление времени доступа NTFS', la.disabled ? 'отключено' : `включено${la.systemManaged ? ' (управляет система)' : ''}`);
+  if (la && !la.disabled && !la.systemManaged) {
+    found({ id: 'tune.ntfs_lastaccess', category: 'disk', severity: 'info', impact: hddInvolved ? 'medium' : 'low',
+      title: 'NTFS обновляет время последнего доступа при каждом чтении файла',
+      details: 'При каждом открытии файла Windows записывает на диск новое время доступа. 1С при запуске читает тысячи файлов платформы и кэша конфигурации, и каждое чтение порождает дополнительную запись в метаданные NTFS.',
+      recommendation: 'Отключите обновление: fsutil behavior set disablelastaccess 1 (кнопкой ниже). Действует после перезагрузки. Резервное копирование и антивирус от этого не зависят.',
+      fix: { action: 'ntfs_lastaccess', params: {}, admin: true, label: 'Отключить (после перезагрузки)' } });
+  }
+
+  // ---------------- регулирование мощности (EcoQoS) на ноутбуках
+  const pw = c.power || {};
+  if (pw.hasBattery) param('Система', 'Регулирование мощности фоновых процессов', tn.powerThrottlingOff ? 'отключено' : 'включено');
+  if (pw.hasBattery && !tn.powerThrottlingOff) {
+    found({ id: 'tune.power_throttling', category: 'system', severity: 'info', impact: 'low',
+      title: 'Windows замедляет 1С, когда окно в фоне (регулирование мощности)',
+      details: 'На ноутбуках Windows переводит неактивные окна на энергоэффективные ядра и пониженную частоту. Если переключиться в другое окно во время формирования отчёта, проведения документов или обновления конфигурации, 1С будет работать заметно медленнее.',
+      recommendation: 'Отключите регулирование мощности (PowerThrottlingOff = 1). Действует после перезагрузки; ноутбук будет расходовать батарею немного быстрее.',
+      fix: { action: 'power_throttling_off', params: {}, admin: true, label: 'Отключить (после перезагрузки)' } });
+  }
+
+  // ---------------- кэширование записи на диск
+  if (!os.isVirtual) {
+    for (const w of tn.writeCache || []) {
+      if (w.cacheEnabled !== false) continue;
+      const letters = (w.letters || []).map((l) => String(l).toUpperCase());
+      const important = letters.includes(sysLetter) || letters.some((l) => baseLetters.has(l));
+      found({ id: `tune.write_cache.${w.disk}`, category: 'disk', severity: important ? 'warning' : 'info', impact: important ? 'high' : 'medium',
+        title: `Отключено кэширование записи на диск ${letters.map((l) => l + ':').join(', ')}${w.model ? ` (${w.model})` : ''}`,
+        details: 'Без кэша записи каждая запись ждёт физического завершения на диске. Файловая база 1С, журнал регистрации и кэш конфигурации пишутся мелкими блоками, поэтому запись и проведение документов замедляются в разы.'
+          + (w.powerProtected === false ? ' Защита от потери питания не заявлена — при включении кэша желателен ИБП.' : ''),
+        recommendation: 'Диспетчер устройств → Дисковые устройства → свойства диска → вкладка «Политика» → отметьте «Разрешить кэширование записей для этого устройства». На серверах с RAID-контроллером включите кэш записи контроллера (при наличии батареи/ИБП).' });
+    }
+  }
+  const wcOn = (tn.writeCache || []).filter((w) => w.cacheEnabled === true).length;
+  const wcOff = (tn.writeCache || []).filter((w) => w.cacheEnabled === false).length;
+  if (wcOn || wcOff) param('Диски', 'Кэширование записи', wcOff ? `отключено на ${wcOff} из ${wcOn + wcOff} дисков` : 'включено');
+
+  // ---------------- служба DNS-клиента
+  const dc = tn.dnsCache;
+  if (dc && dc.start === 4) {
+    found({ id: 'tune.dnscache_off', category: 'network', severity: 'warning', impact: 'medium',
+      title: 'Отключена служба DNS-клиента (кэш DNS)',
+      details: 'Без кэша каждое обращение по имени (сервер 1С, сервер лицензий, сетевые папки, веб-публикации) заново отправляет DNS-запрос. Это добавляет задержку к каждому соединению, а при медленном DNS-сервере — секунды к запуску.',
+      recommendation: 'Включите службу «DNS-клиент» (Dnscache): тип запуска «Автоматически». Кнопкой ниже; может потребоваться перезагрузка.',
+      fix: { action: 'dnscache_on', params: {}, admin: true, label: 'Включить DNS-клиент' } });
+  }
+
+  // ---------------- принудительный ASLR для всей системы
+  const sysEp = c.exploit && c.exploit.system;
+  if (sysEp && String(sysEp.forceRelocate).toUpperCase() === 'ON') {
+    found({ id: 'tune.force_aslr', category: 'antivirus', severity: 'warning', impact: 'low',
+      title: 'Для всей системы включён принудительный ASLR (Force randomization for images)',
+      details: 'Windows принудительно перемещает в памяти все загружаемые модули, даже не рассчитанные на это. Загрузка модулей платформы и внешних компонент 1С становится медленнее, а старые компоненты могут перестать работать. По умолчанию этот параметр выключен.',
+      recommendation: 'Безопасность Windows → Управление приложениями и браузером → Защита от эксплойтов → Системные параметры → «Принудительная рандомизация для образов» → «По умолчанию (выкл.)». Если параметр задан групповой политикой, согласуйте изменение со службой безопасности.' });
+  }
+
+  // ---------------- целостность памяти (HVCI)
+  const vbs = tn.vbs;
+  const hvci = vbs && (vbs.running || []).includes(2);
+  if (vbs) param('Система', 'Целостность памяти (HVCI)', hvci ? 'включена' : 'выключена');
+  if (hvci) {
+    add({ id: 'tune.hvci', category: 'system', severity: 'info', impact: 'low',
+      title: 'Включена целостность памяти (HVCI)',
+      details: `Проверка кода ядра в изолированной среде повышает защиту, но снижает производительность на 5–15 %, особенно на процессорах без аппаратной поддержки (MBEC), например Intel до 7-го поколения и AMD до Zen 2.${c.cpu && c.cpu.name ? ` Процессор: ${c.cpu.name}.` : ''}`,
+      recommendation: 'Отключать её ради скорости стоит только на компьютерах без доступа в интернет или по согласованию со службой безопасности: Безопасность Windows → Безопасность устройства → Изоляция ядра → Целостность памяти. Автоматически программа это не меняет.' });
+  }
+
+  if (!issues) add({ id: 'tune.ok', category: 'system', severity: 'ok', title: 'Системные настройки производительности Windows в порядке', details: 'SysMain, автонастройка TCP, кэш записи, DNS-клиент и защита от эксплойтов настроены правильно.' });
+}
+
+module.exports = { analyzeTuning };

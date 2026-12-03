@@ -201,6 +201,23 @@ canvas { width: 100%; display: block; }
 /* about */
 .about { max-width: 860px; line-height: 1.6; }
 .about-logo { width: 64px; height: 64px; float: right; }
+#view-about .card + .card { margin-top: 16px; }
+.dev-h { margin: 0 0 6px; color: var(--accent); }
+.dev-name { font-size: 16px; font-weight: 700; }
+.dev-sub { margin: 6px 0 14px; }
+.dev-contacts { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
+.dev-link { display: flex; gap: 12px; align-items: center; padding: 10px 12px; border-radius: 10px; background: var(--panel2); border: 1px solid var(--border); color: var(--text); text-decoration: none; transition: .15s; line-height: 1.3; }
+.dev-link:hover { border-color: var(--accent); background: rgba(255, 205, 28, .08); }
+.dev-link svg, .dev-actions svg { width: 22px; height: 22px; flex: none; fill: none; stroke: var(--accent); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.dev-link span { display: flex; flex-direction: column; min-width: 0; }
+.dev-link b { font-weight: 600; overflow-wrap: anywhere; }
+.dev-link small { color: var(--muted); font-size: 12px; }
+.dev-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
+.dev-actions .btn { display: inline-flex; gap: 8px; align-items: center; text-decoration: none; }
+.dev-actions .btn svg { width: 18px; height: 18px; }
+.dev-actions .btn.primary svg { stroke: #1d1600; }
+.dev-mini { color: var(--muted); text-decoration: none; }
+.dev-mini:hover { color: var(--accent); }
 
 /* modal + toasts */
 .modal { position: fixed; inset: 0; background: rgba(5, 8, 14, .65); display: grid; place-items: center; z-index: 50; backdrop-filter: blur(2px); }

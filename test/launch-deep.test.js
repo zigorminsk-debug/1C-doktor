@@ -158,3 +158,30 @@ test('чистый запуск: первый запуск с /ClearCache, ср�
   assert.strictEqual(result.measurement.cleanStart, true);
   assert.ok(result.analysis.findings.some((f) => f.id === 'launch.cache_rebuild' || f.id === 'launch.cache_ok'));
 });
+
+test('отмена во время включения техжурнала: 1С не запускается, журнал отключается, замер не зависает', { timeout: 30000 }, async () => {
+  const backend = new DemoBackend({ speed: 5 });
+  const calls = [];
+  let launched = 0;
+  const origFix = backend.fix.bind(backend);
+  const origLaunch = backend.launch.bind(backend);
+  backend.launch = async (cmd) => { launched++; return origLaunch(cmd); };
+  const engine = new Engine({ backend, store: memStore(), appVersion: 't' });
+  backend.fix = async (items, elevated) => {
+    calls.push(...items.map((i) => i.action));
+    // пользователь нажал «Отмена», пока висит окно UAC / включается журнал
+    if (items.some((i) => i.action === 'techlog_on')) engine.cancel();
+    return origFix(items, elevated);
+  };
+  const d = await engine.discover();
+  const buh = d.bases.find((b) => b.type === 'file' && !b.path.startsWith('\\\\\\\\'));
+  const events = [];
+  engine.emit = (ev) => events.push(ev.type);
+  await engine.startDiagnostics({ baseKey: buh.key, techlog: true });
+  const t0 = Date.now();
+  while (!calls.includes('techlog_off') && Date.now() - t0 < 15000) await new Promise((r) => setTimeout(r, 50));
+  assert.deepStrictEqual(calls, ['techlog_on', 'techlog_off'], 'журнал включён и отключён');
+  assert.strictEqual(launched, 0, '1С не запускалась');
+  assert.ok(events.includes('cancelled'));
+  assert.ok(!events.includes('done') && !events.includes('error'));
+});

@@ -248,6 +248,48 @@ function Action-SetConf($p) {
 }
 
 
+# ---------------- Windows performance tuning (v1.4) ----------------
+function Set-RegDword([string]$key, [string]$name, [int]$value) {
+    if (-not (Test-Path -LiteralPath $key)) { New-Item -Path $key -Force | Out-Null }
+    New-ItemProperty -LiteralPath $key -Name $name -PropertyType DWord -Value $value -Force | Out-Null
+}
+
+function Action-SysMainOn($p) {
+    $msg = @()
+    Set-Service -Name SysMain -StartupType Automatic -ErrorAction Stop
+    try { Start-Service -Name SysMain -ErrorAction Stop; $msg += 'SysMain=Running' } catch { $msg += 'SysMain=Automatic (start after reboot)' }
+    $pfKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters'
+    $cur = $null
+    try { $cur = (Get-ItemProperty -LiteralPath $pfKey -ErrorAction Stop).EnablePrefetcher } catch {}
+    if ($null -ne $cur -and [int]$cur -ne 3) { Set-RegDword $pfKey 'EnablePrefetcher' 3; $msg += 'EnablePrefetcher=3' }
+    return @{ message = ($msg -join ' ') }
+}
+
+function Action-TcpAutoTuning($p) {
+    $out = (& netsh.exe int tcp set global autotuninglevel=normal) -join ' '
+    if ($LASTEXITCODE -ne 0) { throw "netsh failed: $out" }
+    return @{ message = 'autotuninglevel=normal' }
+}
+
+function Action-NtfsLastAccess($p) {
+    $out = (& fsutil.exe behavior set disablelastaccess 1) -join ' '
+    if ($LASTEXITCODE -ne 0) { throw "fsutil failed: $out" }
+    return @{ message = 'disablelastaccess=1 (after reboot)'; reboot = $true }
+}
+
+function Action-PowerThrottlingOff($p) {
+    Set-RegDword 'HKLM:\SYSTEM\CurrentControlSet\Control\Power\PowerThrottling' 'PowerThrottlingOff' 1
+    return @{ message = 'PowerThrottlingOff=1 (after reboot)'; reboot = $true }
+}
+
+function Action-DnsCacheOn($p) {
+    Set-RegDword 'HKLM:\SYSTEM\CurrentControlSet\Services\Dnscache' 'Start' 2
+    $started = $false
+    try { Start-Service -Name Dnscache -ErrorAction Stop; $started = $true } catch {}
+    return @{ message = $(if ($started) { 'Dnscache=Running' } else { 'Dnscache=Automatic (after reboot)' }); reboot = (-not $started) }
+}
+
+
 $inp = [IO.File]::ReadAllText($InputFile) | ConvertFrom-Json
 $results = New-Object System.Collections.ArrayList
 foreach ($item in @($inp.items)) {
@@ -265,6 +307,11 @@ foreach ($item in @($inp.items)) {
             'techlog_off'         { $res = Action-TechLogOff $item.params }
             'not_indexed'         { $res = Action-NotIndexed $item.params }
             'mssql_config'        { $res = Action-MssqlConfig $item.params }
+            'sysmain_on'          { $res = Action-SysMainOn $item.params }
+            'tcp_autotuning'      { $res = Action-TcpAutoTuning $item.params }
+            'ntfs_lastaccess'     { $res = Action-NtfsLastAccess $item.params }
+            'power_throttling_off' { $res = Action-PowerThrottlingOff $item.params }
+            'dnscache_on'         { $res = Action-DnsCacheOn $item.params }
             default               { throw "Unknown action: $($item.action)" }
         }
         $r.ok = $true

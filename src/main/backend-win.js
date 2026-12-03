@@ -6,6 +6,7 @@ const fs = require('fs');
 const os = require('os');
 
 /** Прочитать файлы технологического журнала (не более ~40 МБ) */
+const LIMIT = 40 * 1024 * 1024;
 function readTechlog(dir) {
   const out = [];
   let total = 0;
@@ -15,10 +16,23 @@ function readTechlog(dir) {
     for (const e of list) {
       const full = path.join(d, e.name);
       if (e.isDirectory()) walk(full, rel ? rel + '/' + e.name : e.name);
-      else if (/\.log$/i.test(e.name) && total < 40 * 1024 * 1024) {
+      else if (/\.log$/i.test(e.name) && total < LIMIT) {
         try {
-          const text = fs.readFileSync(full, 'utf8');
-          total += text.length;
+          const size = fs.statSync(full).size;
+          const want = Math.min(size, LIMIT - total);
+          let text;
+          if (want >= size) text = fs.readFileSync(full, 'utf8');
+          else {
+            // огромный файл: читаем только хвост, первая (неполная) строка отбрасывается
+            const fd = fs.openSync(full, 'r');
+            try {
+              const buf = Buffer.alloc(want);
+              fs.readSync(fd, buf, 0, want, size - want);
+              text = buf.toString('utf8');
+              text = text.slice(text.indexOf('\n') + 1);
+            } finally { fs.closeSync(fd); }
+          }
+          total += want;
           out.push({ name: (rel ? rel + '/' : '') + e.name, text });
         } catch (err) { /* файл может быть занят — пропускаем */ }
       }

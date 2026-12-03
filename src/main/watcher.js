@@ -91,7 +91,7 @@ class Watcher {
   start(base) {
     this.target = latencyTarget(base);
     if (base) this.target = Object.assign({ base: base.name }, this.target || {});
-    if (this.running) { this.onChange(this.status()); return this.status(); }
+    if (this.running) { this.startLatency(); this.onChange(this.status()); return this.status(); }
     this.running = true;
     this.startedAt = Date.now();
     this.agg = new WatchAggregator({
@@ -106,18 +106,25 @@ class Watcher {
     });
     this.append({ k: 's', t: Date.now(), target: this.target });
     this.startMonitor();
-    if (this.target && this.target.host) {
-      const probe = async () => {
-        if (!this.running) return;
-        const r = await tcpLatency(this.target.host, this.target.port, 3000);
-        if (this.agg) this.agg.pushLatency(r);
-      };
-      probe();
-      this.latTimer = setInterval(probe, 60000);
-    }
+    this.startLatency();
     this.cleanup();
     this.onChange(this.status());
     return this.status();
+  }
+
+  /** Проверка задержки до сервера выбранной базы раз в минуту (перезапускается при смене базы) */
+  startLatency() {
+    clearInterval(this.latTimer);
+    this.latTimer = null;
+    if (!this.running || !this.target || !this.target.host) return;
+    const probe = async () => {
+      const t = this.target;
+      if (!this.running || !t || !t.host) return;
+      const r = await tcpLatency(t.host, t.port, 3000);
+      if (this.agg && this.target === t) this.agg.pushLatency(r);
+    };
+    probe();
+    this.latTimer = setInterval(probe, 60000);
   }
 
   startMonitor() {

@@ -215,7 +215,7 @@ function createWindow() {
     });
   }
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:/i.test(url)) shell.openExternal(url);
+    openExternalSafe(url);
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (e) => e.preventDefault());
@@ -231,6 +231,14 @@ function createWindow() {
       }
     }
   });
+}
+
+/** Внешние ссылки: только сайт (http/https), почта и телефон — без file:, javascript: и прочих схем */
+function openExternalSafe(url) {
+  const u = String(url || '');
+  if (!/^(https?:\/\/|mailto:|tel:)/i.test(u) || u.length > 2000) return false;
+  shell.openExternal(u).catch(() => { /* нет приложения для схемы */ });
+  return true;
 }
 
 function stamp() {
@@ -281,7 +289,7 @@ function registerIpc() {
     shell.showItemInFolder(r.filePath);
     return r.filePath;
   });
-  handle('shell:openExternal', (url) => { if (/^https?:/i.test(url)) shell.openExternal(url); return true; });
+  handle('shell:openExternal', (url) => openExternalSafe(url));
   handle('watch:status', async () => Object.assign(watcher.status(), {
     settings: { watch: settings.watch, weekly: settings.weekly, autostart: settings.autostart, lastWeekly: settings.lastWeekly || null },
     weeklyTask: isWindows && !demo ? await schedule.weeklyStatus().catch(() => null) : null,
