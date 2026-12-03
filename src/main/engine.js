@@ -34,6 +34,7 @@ class Engine {
     this.ignoreNames = o.ignoreNames || [];
     this.ignorePids = o.ignorePids || [];
     this.monitorStartTimeoutMs = o.monitorStartTimeoutMs || 45000;
+    this.closeWaitMs = o.closeWaitMs || 12000;
     this.lastDiscover = null;
     this.lastBases = [];
     this.session = null;
@@ -130,7 +131,7 @@ class Engine {
     let resolveFirst;
     let firstSample = new Promise((r) => { resolveFirst = r; });
     let doneResolve;
-    const done = new Promise((r) => { doneResolve = r; });
+    let done = new Promise((r) => { doneResolve = r; });
     let tailLeft = 2;
     let gen = 0; // поколение монитора: замеры «старого» монитора после переключения игнорируются
     let perfMode = null;
@@ -215,53 +216,123 @@ class Engine {
     const pre = (last.procs || []).filter((p) => ONEC.has(String(p.name).toLowerCase()));
     s.preRunning = pre.map((p) => p.pid);
     if (pre.length) this.log(`Уже запущено процессов 1С: ${pre.length} — они не учитываются в замере`, 'warn');
-    const baseNet = s.samples.map((x) => x.netRx || 0);
-    const baselineNet = baseNet.length ? baseNet.reduce((a, b) => a + b, 0) / baseNet.length : 0;
 
-    this.stage('launch', 'Запуск 1С:Предприятие');
-    this.log(`Команда: "${s.cmd.exe}" ${s.cmd.display}`);
-    const requestAt = Date.now();
+    const runsWanted = Math.min(5, Math.max(1, Math.round(Number(s.opts.runs) || 1)));
     const remote = s.base.type !== 'file' || /^\\\\/.test(s.base.path || '');
-    let pr;
-    try {
-      pr = await this.backend.launch(s.cmd);
-    } catch (e) {
-      throw new Error('Не удалось запустить 1С: ' + e.message);
-    }
-    s.launchedPid = pr && pr.pid;
-    // точка отсчёта — фактический старт процесса (если известен), иначе момент команды
-    let launchAt = requestAt;
-    if (pr && pr.startedAt && pr.startedAt >= requestAt - 2000 && pr.startedAt <= Date.now() + 1000) launchAt = pr.startedAt;
-    s.tracker = new LaunchTracker({ knownPids: s.preRunning, launchAt, remote, baselineNet, timeoutMs });
-    // замеры, пришедшие во время запуска, передаём трекеру
-    for (const smp of s.samples.filter((x) => x.t >= launchAt)) {
-      for (const ev of s.tracker.add(smp)) this.onTrackerEvent(ev, s);
-    }
-    this.emit({ type: 'launched', t: launchAt });
-    this.stage('waiting', 'Ожидание загрузки 1С');
+    const runs = [];
+    let knownPids = s.preRunning.slice();
+    for (let i = 0; i < runsWanted; i++) {
+      if (i > 0) {
+        this.log(`Пауза перед запуском ${i + 1} из ${runsWanted}…`);
+        await this.waitSamples(s, 3, 8000);
+        if (s.cancelled) break;
+      }
+      this.stage('launch', runsWanted > 1 ? `Запуск 1С:Предприятие (${i + 1} из ${runsWanted})` : 'Запуск 1С:Предприятие');
+      if (i === 0) this.log(`Команда: "${s.cmd.exe}" ${s.cmd.display}`);
+      else this.log(`Запуск ${i + 1} из ${runsWanted}${i === 1 ? ' (повторный, «тёплый»: файлы уже в памяти Windows)' : ''}`);
+      tailLeft = 2;
+      done = new Promise((r) => { doneResolve = r; });
+      const requestAt = Date.now();
+      let pr;
+      try {
+        pr = await this.backend.launch(s.cmd);
+      } catch (e) {
+        if (i === 0) throw new Error('Не удалось запустить 1С: ' + e.message);
+        this.log('Не удалось запустить 1С повторно: ' + e.message, 'warn');
+        break;
+      }
+      s.launchedPid = pr && pr.pid;
+      // точка отсчёта — фактический старт процесса (если известен), иначе момент команды
+      let launchAt = requestAt;
+      if (pr && pr.startedAt && pr.startedAt >= requestAt - 2000 && pr.startedAt <= Date.now() + 1000) launchAt = pr.startedAt;
+      const recent = s.samples.filter((x) => x.t < launchAt).slice(-4).map((x) => x.netRx || 0);
+      const baselineNet = recent.length ? recent.reduce((a, b) => a + b, 0) / recent.length : 0;
+      s.tracker = new LaunchTracker({ knownPids, launchAt, remote, baselineNet, timeoutMs });
+      // замеры, пришедшие во время запуска, передаём трекеру
+      for (const smp of s.samples.filter((x) => x.t >= launchAt)) {
+        for (const ev of s.tracker.add(smp)) this.onTrackerEvent(ev, s);
+      }
+      this.emit({ type: 'launched', t: launchAt, run: i + 1, runs: runsWanted });
+      this.stage('waiting', runsWanted > 1 ? `Ожидание загрузки 1С (${i + 1} из ${runsWanted})` : 'Ожидание загрузки 1С');
 
-    await done;
+      await done;
+      if (s.cancelled && s.tracker.status === 'cancelled') {
+        if (!runs.length) { if (s.monitor) s.monitor.stop(); return this.finishCancelled(s); }
+        break;
+      }
+      const tr = s.tracker.result();
+      runs.push({ tr, knownPids: knownPids.slice() });
+      const ok = ['ready', 'manual', 'timeout'].includes(tr.status);
+      if (runsWanted > 1 && tr.cleanMs !== null) this.log(`Запуск ${i + 1}: ${(tr.cleanMs / 1000).toFixed(1)} с`);
+      const last = i === runsWanted - 1 || !ok;
+      if (ok && tr.mainPid && (!last || s.opts.closeAfter)) {
+        const left = await this.closeClient(s, tr, knownPids);
+        if (left.length) knownPids = knownPids.concat(left);
+      }
+      if (!ok) {
+        if (runsWanted > 1 && i < runsWanted - 1) this.log('Серия замеров прервана: запуск не завершился успешно', 'warn');
+        break;
+      }
+    }
     if (s.monitor) s.monitor.stop();
-    if (s.cancelled && s.tracker.status === 'cancelled') return this.finishCancelled(s);
-
-    const tr = s.tracker.result();
-    if (s.opts.closeAfter && tr.mainPid && ['ready', 'manual', 'timeout'].includes(tr.status)) {
-      this.log('Закрытие окна 1С…');
-      try { await this.backend.closeWindow(tr.mainPid); } catch (e) { /* ignore */ }
-    }
+    if (!runs.length) return this.finishCancelled(s);
 
     this.stage('collect', 'Сбор и проверка параметров системы и 1С');
     this.log('Проверка системы, дисков, антивируса, платформы, кэша и информационной базы…');
     const collect = await this.collect(s.base);
 
     this.stage('analyze', 'Анализ и подбор решений');
-    const stats = summarize(s.samples, tr, { knownPids: s.preRunning, ignoreNames: this.ignoreNames, ignorePids: this.ignorePids.concat(s.monitor && s.monitor.pid ? [s.monitor.pid] : []) });
-    const measurement = Object.assign({}, tr, { stats, series: compactSeries(s.samples), monitor: s.monitorKind, perfSource: (s.samples.find((x) => x.perf === 'wmi') ? 'wmi' : (s.samples[0] || {}).perf) || null });
+    const ignorePids = this.ignorePids.concat(s.monitor && s.monitor.pid ? [s.monitor.pid] : []);
+    const done2 = runs.map((r) => Object.assign({}, r, { stats: summarize(s.samples, r.tr, { knownPids: r.knownPids, ignoreNames: this.ignoreNames, ignorePids }) }));
+    // основной замер серии — запуск с медианным временем
+    const okRuns = done2.filter((r) => r.tr.cleanMs !== null && ['ready', 'manual', 'timeout'].includes(r.tr.status));
+    let main = done2[0];
+    if (okRuns.length > 1) main = okRuns.slice().sort((a, b) => a.tr.cleanMs - b.tr.cleanMs)[Math.floor((okRuns.length - 1) / 2)];
+    const measurement = Object.assign({}, main.tr, {
+      stats: main.stats,
+      series: compactSeries(s.samples),
+      monitor: s.monitorKind,
+      perfSource: (s.samples.find((x) => x.perf === 'wmi') ? 'wmi' : (s.samples[0] || {}).perf) || null,
+    });
+    if (runsWanted > 1) {
+      measurement.runIndex = done2.indexOf(main) + 1;
+      measurement.runs = done2.map((r, k) => ({ n: k + 1, status: r.tr.status, launchAt: r.tr.launchAt, firstWindowMs: r.tr.firstWindowMs, readyMs: r.tr.readyMs, cleanMs: r.tr.cleanMs, userWaitMs: r.tr.userWaitMs, hungMs: r.tr.hungMs, diskReadBytes: r.stats.disk.readBytes, onecIoReadBytes: r.stats.onec.ioReadBytes }));
+      measurement.runsWanted = runsWanted;
+    }
     const result = this.buildResult(s, collect, measurement);
     s.finished = true;
     this.lastResult = result;
     this.saveHistory(result);
     this.emit({ type: 'done', result });
+  }
+
+  /** Закрыть клиент 1С после замера; вернуть PID процессов, которые не удалось завершить */
+  async closeClient(s, tr, knownPids) {
+    const alive = () => {
+      const last = s.samples[s.samples.length - 1] || {};
+      return (last.procs || []).filter((p) => ONEC.has(String(p.name).toLowerCase()) && !knownPids.includes(p.pid)).map((p) => p.pid);
+    };
+    this.log('Закрытие окна 1С…');
+    try { await this.backend.closeWindow(tr.mainPid); } catch (e) { /* ignore */ }
+    const t0 = Date.now();
+    while (Date.now() - t0 < this.closeWaitMs && !s.cancelled) {
+      await delay(300);
+      if (!alive().length && s.samples.length && s.samples[s.samples.length - 1].t > t0) return [];
+    }
+    let left = alive();
+    if (!left.length) return [];
+    if (this.backend.kill) {
+      this.log('1С не закрылась сама (возможно, запрос подтверждения выхода) — процесс завершён принудительно', 'warn');
+      try { await this.backend.kill(left); } catch (e) { /* ignore */ }
+      const t1 = Date.now();
+      while (Date.now() - t1 < 5000) {
+        await delay(300);
+        left = alive();
+        if (!left.length) return [];
+      }
+    }
+    this.log('Не удалось закрыть 1С — следующие процессы не учитываются в замере', 'warn');
+    return left;
   }
 
   async checkOnly(opts) {
@@ -341,6 +412,9 @@ class Engine {
       login: 'Ожидание ввода пользователя и пароля (время не учитывается)',
       login_done: 'Авторизация выполнена',
       dialog: `Диалог: «${ev.title}»`,
+      window_open: `Открылось окно${ev.owned ? ' (диалог)' : ''}: «${ev.title}»`,
+      hung: `Окно 1С не отвечает${ev.title ? ` («${ev.title}»)` : ''}…`,
+      hung_end: `Окно 1С снова отвечает (не отвечало ${(ev.ms / 1000).toFixed(1)} с)`,
       process_exit: 'Процесс 1С завершился',
       ready: '1С готова к работе',
       manual: 'Готовность отмечена вручную',

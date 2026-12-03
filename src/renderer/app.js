@@ -187,6 +187,7 @@
       password: $('#password').value,
       timeoutSec: Number($('#timeoutSec').value) || 240,
       closeAfter: $('#closeAfter').checked,
+      runs: Number($('#runs').value) || 1,
     };
     if (key === '__custom') {
       opts.customPath = $('#customPath').value.trim();
@@ -327,8 +328,8 @@
     $('#topTable tbody').innerHTML = (s.top || []).map((p) => `<tr class="${avRe.test(p.name) ? 'av' : ''}"><td>${esc(p.name)}</td><td class="num">${esc(String(p.cpu).replace('.', ','))}%</td></tr>`).join('') || '<tr><td class="muted">нет активности</td></tr>';
   }
 
-  const EVENT_CLASS = { ready: 'good', manual: 'good', login: 'warn', dialog: 'warn', timeout: 'err', exited: 'err', not_started: 'err', process_exit: 'warn', cancelled: 'warn' };
-  const MARKERS = { process: ['процесс', '#8fb4ff'], window: ['окно', '#8fb4ff'], login: ['пароль', '#8d95a9'], ready: ['готово', '#34c27a'], manual: ['готово', '#34c27a'], timeout: ['таймаут', '#ef4f56'] };
+  const EVENT_CLASS = { ready: 'good', manual: 'good', login: 'warn', dialog: 'warn', timeout: 'err', exited: 'err', not_started: 'err', process_exit: 'warn', cancelled: 'warn', hung: 'warn', window_open: '' };
+  const MARKERS = { process: ['процесс', '#8fb4ff'], window: ['окно', '#8fb4ff'], login: ['пароль', '#8d95a9'], ready: ['готово', '#34c27a'], manual: ['готово', '#34c27a'], timeout: ['таймаут', '#ef4f56'], hung: ['не отвечает', '#f5a524'] };
 
   api.onEvent((ev) => {
     switch (ev.type) {
@@ -344,10 +345,11 @@
         break;
       case 'launched':
         state.launchAt = ev.t;
-        liveChart.setOrigin(ev.t);
-        liveChart.addMarker({ t: ev.t, label: 'запуск', color: '#ffcd1c' });
+        state.readyAt = null;
+        if (!ev.run || ev.run === 1) liveChart.setOrigin(ev.t);
+        liveChart.addMarker({ t: ev.t, label: ev.runs > 1 ? `запуск ${ev.run}` : 'запуск', color: '#ffcd1c' });
         $('#markReadyBtn').disabled = false;
-        logLine('Команда запуска отправлена', '', ev.t);
+        logLine(ev.runs > 1 ? `Команда запуска отправлена (${ev.run} из ${ev.runs})` : 'Команда запуска отправлена', '', ev.t);
         break;
       case 'event': {
         const e = ev.event;
@@ -451,6 +453,19 @@
     } else {
       tl.innerHTML = '';
       resChart.setData([]);
+    }
+
+    // серия замеров
+    const ri = $('#runsInfo');
+    if (m && m.runs && m.runs.length > 1) {
+      ri.classList.remove('hidden');
+      ri.innerHTML = '<b>Серия запусков:</b> ' + m.runs.map((x) => {
+        const v = x.cleanMs !== null && x.cleanMs !== undefined ? fmtMs(x.cleanMs) : '—';
+        return `<span class="run${x.n === m.runIndex ? ' main' : ''}" title="${x.n === 1 ? 'холодный запуск' : 'повторный (тёплый) запуск'}">${x.n === 1 ? '❄ ' : ''}${esc(v)}</span>`;
+      }).join('') + `<span class="muted"> · в результате — медианный запуск №${m.runIndex}</span>`;
+    } else {
+      ri.classList.add('hidden');
+      ri.innerHTML = '';
     }
 
     renderFindings();

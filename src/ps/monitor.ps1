@@ -48,6 +48,8 @@ $perfScript = {
                 $perf.diskWrite = [int64]$dk.DiskWriteBytesPersec
                 $perf.diskQueue = [int]$dk.CurrentDiskQueueLength
             }
+            $pi = Get-CimInstance Win32_PerfFormattedData_Counters_ProcessorInformation -Filter "Name='_Total'" @opt
+            if ($pi -and $pi.PercentProcessorPerformance) { $perf.cpuPerf = [int]$pi.PercentProcessorPerformance }
             $rx = [int64]0; $tx = [int64]0; $any = $false
             foreach ($n in (Get-CimInstance Win32_PerfFormattedData_Tcpip_NetworkInterface @opt)) {
                 $rx += [int64]$n.BytesReceivedPersec; $tx += [int64]$n.BytesSentPersec; $any = $true
@@ -77,6 +79,103 @@ try {
     [void]$perfPs.AddScript($perfScript).AddArgument($perf).AddArgument($IntervalMs)
     [void]$perfPs.BeginInvoke()
 } catch { $perf.error = 'runspace: ' + $_.Exception.Message }
+
+# ---------------- background poller: 1C windows (hung state, dialogs) and TCP connections ----------------
+$win = [hashtable]::Synchronized(@{ stop = $false; pids = @(); error = $null; netError = $null })
+$winScript = {
+    param($win)
+    $ErrorActionPreference = 'SilentlyContinue'
+    $src = @"
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class DoktorWin {
+    private delegate bool EnumProc(IntPtr h, IntPtr l);
+    [DllImport("user32.dll")] private static extern bool EnumWindows(EnumProc cb, IntPtr l);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] private static extern bool IsHungAppWindow(IntPtr h);
+    [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr h, uint cmd);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowTextW(IntPtr h, StringBuilder s, int n);
+    public static string[] Snapshot(int[] pids) {
+        HashSet<uint> set = new HashSet<uint>();
+        foreach (int p in pids) set.Add((uint)p);
+        List<string> res = new List<string>();
+        EnumProc cb = delegate(IntPtr h, IntPtr l) {
+            uint pid;
+            GetWindowThreadProcessId(h, out pid);
+            if (set.Contains(pid) && IsWindowVisible(h)) {
+                StringBuilder sb = new StringBuilder(512);
+                GetWindowTextW(h, sb, 512);
+                bool owned = GetWindow(h, 4) != IntPtr.Zero;
+                res.Add(pid.ToString() + "\t" + h.ToInt64().ToString() + "\t" + (IsHungAppWindow(h) ? "1" : "0") + "\t" + (owned ? "1" : "0") + "\t" + sb.ToString());
+            }
+            return true;
+        };
+        EnumWindows(cb, IntPtr.Zero);
+        GC.KeepAlive(cb);
+        return res.ToArray();
+    }
+}
+"@
+    $haveWin = $false
+    try { Add-Type -TypeDefinition $src -Language CSharp -ErrorAction Stop; $haveWin = $true } catch { $win.error = 'Add-Type: ' + $_.Exception.Message }
+    $haveNetCmd = [bool](Get-Command Get-NetTCPConnection -ErrorAction SilentlyContinue)
+    $lastNet = [datetime]::MinValue
+    while (-not $win.stop) {
+        $pids = @($win.pids)
+        if ($pids.Count -eq 0) { Start-Sleep -Milliseconds 300; continue }
+        if ($haveWin) {
+            try {
+                $list = @()
+                foreach ($line in [DoktorWin]::Snapshot([int[]]$pids)) {
+                    $f = $line.Split([char]9, 5)
+                    $list += @{ pid = [int]$f[0]; hwnd = [int64]$f[1]; hung = ($f[2] -eq '1'); owned = ($f[3] -eq '1'); title = $f[4] }
+                }
+                $win.wins = $list
+                $win.wt = Get-Date
+            } catch { $win.error = $_.Exception.Message }
+        }
+        if (((Get-Date) - $lastNet).TotalMilliseconds -ge 900) {
+            $lastNet = Get-Date
+            try {
+                $conns = @()
+                if ($haveNetCmd) {
+                    foreach ($c in (Get-NetTCPConnection -OwningProcess ([uint32[]]$pids) -ErrorAction SilentlyContinue)) {
+                        $st = [string]$c.State
+                        if ($st -eq 'Listen' -or $st -eq 'Bound') { continue }
+                        $ra = [string]$c.RemoteAddress
+                        if ($ra -eq '0.0.0.0' -or $ra -eq '::') { continue }
+                        $conns += @{ pid = [int]$c.OwningProcess; ra = $ra; rp = [int]$c.RemotePort; st = $st }
+                    }
+                } else {
+                    $set = @{}
+                    foreach ($p in $pids) { $set[[string]$p] = $true }
+                    foreach ($line in (netstat -ano -p TCP)) {
+                        $f = ($line.Trim() -split '\s+')
+                        if ($f.Count -lt 5 -or $f[0] -ne 'TCP' -or -not $set.ContainsKey($f[4])) { continue }
+                        $i = $f[2].LastIndexOf(':')
+                        if ($i -lt 0) { continue }
+                        $st = $f[3]
+                        if ($st -eq 'LISTENING') { continue }
+                        $st = $(switch ($st) { 'ESTABLISHED' { 'Established' } 'SYN_SENT' { 'SynSent' } 'TIME_WAIT' { 'TimeWait' } 'CLOSE_WAIT' { 'CloseWait' } default { $st } })
+                        $conns += @{ pid = [int]$f[4]; ra = $f[2].Substring(0, $i).Trim('[', ']'); rp = [int]$f[2].Substring($i + 1); st = $st }
+                    }
+                }
+                $win.conns = $conns
+                $win.ct = Get-Date
+            } catch { $win.netError = $_.Exception.Message }
+        }
+        Start-Sleep -Milliseconds 450
+    }
+}
+$winPs = $null
+try {
+    $winPs = [powershell]::Create()
+    [void]$winPs.AddScript($winScript).AddArgument($win)
+    [void]$winPs.BeginInvoke()
+} catch { $win.error = 'runspace: ' + $_.Exception.Message }
 
 # ---------------- system CPU fallback via process times ----------------
 $logical = [Environment]::ProcessorCount
@@ -133,7 +232,6 @@ while ($true) {
                 priv    = [int64]$p.PrivateMemorySize64
                 hwnd    = [int64]$p.MainWindowHandle
                 title   = [string]$p.MainWindowTitle
-                resp    = [bool]$p.Responding
                 handles = $p.HandleCount
             }
             try { $o.threads = $p.Threads.Count } catch {}
@@ -153,7 +251,11 @@ while ($true) {
                 }
             }
         }
-    } else { $perf.want1c = $false }
+        $win.pids = @($procs1c | ForEach-Object { [int]$_.pid })
+        if ($win.wt -and (((Get-Date) - $win.wt).TotalSeconds -lt 5)) { $s.wins = @($win.wins) }
+        if ($win.ct -and (((Get-Date) - $win.ct).TotalSeconds -lt 5)) { $s.conns = @($win.conns) }
+        if ($win.error) { $s.winError = [string]$win.error }
+    } else { $perf.want1c = $false; $win.pids = @() }
     $s.top = @($deltas | Sort-Object { $_.cpu } -Descending | Select-Object -First 6)
     $s.procs = $procs1c
     $prev = $cur
@@ -167,6 +269,7 @@ while ($true) {
         $s.diskQueue = $perf.diskQueue
         $s.netRx = $perf.netRx
         $s.netTx = $perf.netTx
+        if ($perf.cpuPerf) { $s.cpuPerf = $perf.cpuPerf }
         $s.perf = 'wmi'
     } else {
         # WMI perf data not ready yet: approximate total CPU from process times
@@ -183,4 +286,6 @@ while ($true) {
     if ($sleep -gt 50) { Start-Sleep -Milliseconds $sleep }
 }
 $perf.stop = $true
+$win.stop = $true
 try { if ($perfPs) { $perfPs.Stop(); $perfPs.Dispose() } } catch {}
+try { if ($winPs) { $winPs.Stop(); $winPs.Dispose() } } catch {}

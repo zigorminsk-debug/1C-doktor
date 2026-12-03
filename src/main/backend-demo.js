@@ -163,6 +163,17 @@ class DemoBackend {
           if (rel >= L.plan.windowAt) title = rel < L.plan.windowAt + 1200 / this.speed ? '1С:Предприятие' : 'Бухгалтерия предприятия, редакция 3.0 / Демо';
           s.procs.push({ pid: L.pid, name: '1cv8c', cpu: +(cpuCore / 6).toFixed(1), cpuCore: +cpuCore.toFixed(1), ws: Math.round(L.ws), priv: Math.round(L.ws * 0.8), hwnd: rel >= L.plan.windowAt ? 133742 : 0, title, resp: true, threads: 38, handles: 900, started: L.at + 450 / this.speed, ioRead: Math.round(L.io), ioWrite: Math.round(L.io * 0.05), parent: 1 });
           if (busy && !this.applied.has('defender_exclusions')) s.top.unshift({ name: 'MsMpEng', pid: 3000, cpu: +rnd(14, 28).toFixed(1) });
+          s.perf = 'wmi';
+          s.cpuPerf = this.applied.has('power_high') ? Math.round(rnd(128, 140)) : Math.round(rnd(50, 60));
+          if (rel >= L.plan.windowAt) {
+            const hung = !this.applied.has('set_conf') && rel > L.plan.windowAt + 1500 / this.speed && rel < L.plan.windowAt + 4800 / this.speed;
+            s.wins = [{ pid: L.pid, hwnd: 133742, hung, owned: false, title }];
+          } else if (rel > 900 / this.speed) {
+            s.wins = [{ pid: L.pid, hwnd: 133700, hung: false, owned: false, title: '' }];
+          }
+          s.conns = [];
+          if (!this.applied.has('set_conf') && rel > 800 / this.speed && rel < 4200 / this.speed) s.conns.push({ pid: L.pid, ra: '192.168.1.50', rp: 475, st: 'SynSent' });
+          if (rel > 1500 / this.speed) s.conns.push({ pid: L.pid, ra: '192.168.1.10', rp: 445, st: 'Established' });
           if (busy) s.top.unshift({ name: '1cv8c', pid: L.pid, cpu: +(cpuCore / 6).toFixed(1) });
         }
       }
@@ -175,13 +186,17 @@ class DemoBackend {
   }
 
   async launch() {
-    this.launchState = { at: Date.now(), pid: 10000 + Math.floor(Math.random() * 5000), plan: this.plan(), io: 0, ws: 30e6, closed: false };
+    const plan = this.plan();
+    if (this.warm) { plan.windowAt *= 0.7; plan.readyAt *= 0.75; }
+    this.launchState = { at: Date.now(), pid: 10000 + Math.floor(Math.random() * 5000), plan, io: 0, ws: 30e6, closed: false };
     return { pid: this.launchState.pid };
   }
 
   async closeWindow() {
-    if (this.launchState) this.launchState.closed = true;
+    if (this.launchState) { this.launchState.closed = true; this.warm = true; }
   }
+
+  async kill() { return this.closeWindow(); }
 
   async fix(items, elevated) {
     await this.delay(elevated ? 1500 : 700);

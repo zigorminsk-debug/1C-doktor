@@ -1,6 +1,7 @@
 'use strict';
 /** Доступ к системе Windows через PowerShell и запуск клиента 1С */
 const path = require('path');
+const { execFile } = require('child_process');
 const ps = require('./ps');
 const { startBasicMonitor } = require('./monitor-basic');
 
@@ -25,4 +26,10 @@ module.exports = {
   launch,
   fix: (items, elevated) => (elevated ? ps.runJsonElevated('fix.ps1', { items }) : ps.runJson('fix.ps1', { items }, 600000)),
   closeWindow: (pid) => ps.closeProcessWindow(pid),
+  kill: (pids) => new Promise((resolve) => {
+    const args = [];
+    for (const p of pids || []) args.push('/PID', String(Number(p)));
+    if (!args.length) return resolve();
+    execFile('taskkill', args.concat(['/T', '/F']), { windowsHide: true, timeout: 15000 }, () => resolve());
+  }),
 };

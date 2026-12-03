@@ -85,6 +85,55 @@ const notice = (text) => { console.log(text); if (gha) console.log(`::notice tit
   assert.ok(firstAt < 15000, 'первый замер быстрее 15 с, было ' + firstAt);
   notice(`hello=${JSON.stringify(hello)} firstSampleMs=${firstAt} perf=${samples.map((x) => x.perf).join(',')}\n` + JSON.stringify(samples[samples.length - 1]).slice(0, 1200));
 
+  step('monitor.ps1: окна, зависание и соединения процесса «1cv8c»');
+  {
+    // поддельный клиент 1С: копия powershell.exe под именем 1cv8c.exe с окном WinForms
+    const fakeDir = path.join(tmp, 'fake1c');
+    fs.mkdirSync(fakeDir, { recursive: true });
+    const fakeExe = path.join(fakeDir, '1cv8c.exe');
+    fs.copyFileSync(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'), fakeExe);
+    const fakePs1 = path.join(fakeDir, 'fake.ps1');
+    fs.writeFileSync(fakePs1, [
+      'Add-Type -AssemblyName System.Windows.Forms',
+      '$f = New-Object System.Windows.Forms.Form',
+      "$f.Text = 'Doktor Smoke 1C'",
+      '$f.Add_Shown({',
+      '  $f.Refresh()',
+      "  $c1 = New-Object Net.Sockets.TcpClient; [void]$c1.BeginConnect('10.255.255.1', 475, $null, $null)",
+      "  $c2 = New-Object Net.Sockets.TcpClient; try { $c2.Connect('github.com', 443) } catch {}",
+      '  $script:keep = @($c1, $c2)',
+      '  Start-Sleep -Seconds 4',
+      '  [System.Windows.Forms.Application]::DoEvents()',
+      '  Start-Sleep -Seconds 10',
+      '})',
+      '$t = New-Object System.Windows.Forms.Timer; $t.Interval = 40000; $t.Add_Tick({ $f.Close() }); $t.Start()',
+      '[System.Windows.Forms.Application]::Run($f)',
+    ].join('\r\n'));
+    const { spawn } = require('child_process');
+    const fake = spawn(fakeExe, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', fakePs1], { stdio: 'ignore' });
+    const got = await new Promise((resolve, reject) => {
+      const arr = [];
+      const t0 = Date.now();
+      const timer = setTimeout(() => { mon.stop(); resolve(arr); }, 30000);
+      const mon = backend.startMonitor((smp) => {
+        if (smp.hello) return;
+        arr.push(smp);
+        const seenHung = arr.some((x) => (x.wins || []).some((w) => w.hung));
+        if (seenHung && Date.now() - t0 > 18000) { clearTimeout(timer); mon.stop(); resolve(arr); }
+      }, (code, det) => { clearTimeout(timer); reject(new Error('monitor exited ' + code + ': ' + det)); });
+    });
+    try { fake.kill(); } catch (e) { /* ignore */ }
+    const mine = got.filter((x) => (x.procs || []).some((p) => p.pid === fake.pid));
+    const wins = mine.flatMap((x) => (x.wins || []).filter((w) => w.pid === fake.pid));
+    const conns = mine.flatMap((x) => (x.conns || []).filter((cn) => cn.pid === fake.pid));
+    const winErr = got.map((x) => x.winError).find(Boolean);
+    notice(`samples=${got.length} with1c=${mine.length} wins=${JSON.stringify([...new Set(wins.map((w) => w.title + (w.hung ? ' [hung]' : '')))])} conns=${JSON.stringify([...new Set(conns.map((cn) => `${cn.ra}:${cn.rp} ${cn.st}`))])} winError=${winErr || ''}`);
+    assert.ok(mine.length > 0, 'монитор видит процесс 1cv8c');
+    assert.ok(wins.some((w) => w.title === 'Doktor Smoke 1C'), 'окно процесса 1С найдено: ' + (winErr || ''));
+    assert.ok(conns.length > 0, 'соединения процесса 1С собраны');
+    assert.ok(wins.some((w) => w.hung), 'зависание окна обнаружено (IsHungAppWindow)');
+  }
+
   step('monitor-basic (резервный, без PowerShell)');
   const { startBasicMonitor } = require('../src/main/monitor-basic');
   const basic = await new Promise((resolve, reject) => {

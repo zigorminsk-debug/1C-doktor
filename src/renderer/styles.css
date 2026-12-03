@@ -227,3 +227,7 @@ canvas { width: 100%; display: block; }
 ::-webkit-scrollbar-thumb { background: #2a3550; border-radius: 6px; border: 2px solid var(--bg); }
 ::-webkit-scrollbar-thumb:hover { background: #3a4868; }
 .tbl.hist td:first-child { white-space: nowrap; }
+
+.runs { margin: 10px 0 4px; font-size: 13px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.runs .run { padding: 2px 9px; border-radius: 999px; border: 1px solid var(--border); }
+.runs .run.main { border-color: var(--accent); color: var(--accent); }

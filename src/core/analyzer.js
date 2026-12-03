@@ -103,6 +103,135 @@ function moveAdvice(hdd, ssdDisk) {
   return (tips.length ? tips.join('; ') : `перенесите эти папки ${where}`) + '.';
 }
 
+/** Назначение сетевого порта, к которому обращалась 1С */
+const PORT_ROLES = [
+  [[1540, 1541], 'сервер 1С'], [[1545], 'сервер администрирования 1С (RAS)'], [{ from: 1560, to: 1691 }, 'рабочий процесс сервера 1С'],
+  [[475], 'менеджер лицензий HASP (аппаратный ключ)'], [[80, 8080], 'веб-сервер (HTTP)'], [[443], 'веб-сервер / интернет (HTTPS)'],
+  [[445, 139], 'общая папка (SMB)'], [[1433], 'Microsoft SQL Server'], [[5432], 'PostgreSQL'],
+  [[389, 636, 3268], 'контроллер домена (LDAP)'], [[88], 'контроллер домена (Kerberos)'], [[53], 'DNS'], [[3128, 8888], 'прокси-сервер'],
+];
+function portRole(port) {
+  for (const [r, name] of PORT_ROLES) {
+    if (Array.isArray(r) ? r.includes(port) : port >= r.from && port <= r.to) return name;
+  }
+  return null;
+}
+function isLoopback(a) { return /^(127\.|::1$|::ffff:127\.)/.test(String(a || '')); }
+
+/** Подробный разбор запуска: зависания окна, диалоги, сетевые соединения, частота CPU, серия замеров */
+function analyzeLaunchDeep(m, st, c, selBase, add, param) {
+  const secs = (ms) => fmtMs(ms);
+  // ---- зависания окна
+  if (m.hungMs >= 3000) {
+    const periods = (m.hungPeriods || []).filter((h) => h.ms >= 1000).slice(0, 6)
+      .map((h) => `с ${secs(h.rel)} — ${secs(h.ms)}${h.title ? ` («${h.title}»)` : ''}`).join('; ');
+    add({ id: 'launch.hung', category: 'launch', severity: m.hungMs >= 10000 ? 'warning' : 'info', impact: m.hungMs >= 10000 ? 'high' : 'medium',
+      title: `Окно 1С «не отвечало» ${secs(m.hungMs)} во время запуска`,
+      details: `Интерфейс 1С был заблокирован длительной операцией${periods ? ': ' + periods : ''}. Обычно это ожидание ответа сервера, лицензии или сетевого ресурса либо тяжёлый код конфигурации при старте (обработчики «ПриНачалеРаботыСистемы»).`,
+      recommendation: 'Сопоставьте время зависания с разделом «Сеть при запуске» ниже. Если сеть ни при чём — включите в замере технологический журнал, чтобы увидеть медленные вызовы.' });
+  }
+  if (m.hungMs > 0) param('Замер запуска', 'Окно «не отвечало»', secs(m.hungMs));
+
+  // ---- окна и диалоги
+  const wins = m.windows || [];
+  if (wins.length) {
+    param('Замер запуска', 'Окна 1С во время запуска', wins.slice(0, 12).map((w) => `«${w.title}» (с ${secs(w.firstRel)})`).join('; '));
+    const special = [
+      { re: /лиценз|license|ключ защиты|hasp/i, id: 'launch.dlg_license', title: 'Во время запуска появлялось окно о лицензии', rec: 'Проверьте доступность лицензий: сервер лицензий, ключ защиты или программную лицензию. Пока окно открыто, 1С ждёт и замер увеличивается.' },
+      { re: /обновлени|update|реструктур/i, id: 'launch.dlg_update', title: 'Во время запуска выполнялось обновление', rec: 'Дождитесь завершения обновления конфигурации, информационной базы или платформы и повторите замер — это разовая задержка.' },
+      { re: /ошибк|error|исключени|exception|не удалось|failed/i, id: 'launch.dlg_error', title: 'Во время запуска появлялось сообщение об ошибке', rec: 'Прочитайте текст ошибки при ручном запуске базы. Ошибки при старте часто вызывают повторные попытки и задержки.' },
+    ];
+    for (const sp of special) {
+      const hit = wins.filter((w) => sp.re.test(w.title));
+      if (hit.length) {
+        add({ id: sp.id, category: 'launch', severity: 'warning', impact: 'medium', title: sp.title,
+          details: hit.slice(0, 4).map((w) => `«${w.title}» — с ${secs(w.firstRel)}, видно ${secs(Math.max(0, w.lastRel - w.firstRel) + 1000)}`).join('; '),
+          recommendation: sp.rec });
+      }
+    }
+  }
+
+  // ---- сетевые соединения процесса 1С
+  const eps = (m.endpoints || []).filter((e) => !isLoopback(e.ra) || e.synMs > 0);
+  if (m.endpoints) {
+    const baseInfo = selBase && (c.bases || []).find((b) => (b.id && b.id === selBase.id) || (b.name && b.name === selBase.name));
+    const baseAddrs = new Set(((baseInfo && baseInfo.addresses) || []).map(String));
+    const label = (e) => {
+      const role = portRole(e.rp);
+      const own = baseAddrs.has(String(e.ra)) ? 'сервер выбранной базы' : null;
+      return [own, role].filter(Boolean).join(', ') || 'порт ' + e.rp;
+    };
+    const fmtEp = (e) => `${e.ra}:${e.rp} — ${label(e)}`;
+    param('Сеть при запуске', 'Соединений клиента 1С', String(eps.length));
+    for (const e of eps.slice().sort((a, b) => a.firstRel - b.firstRel).slice(0, 15)) {
+      const est = e.states.includes('Established');
+      param('Сеть при запуске', fmtEp(e), `с ${secs(e.firstRel)}${e.synMs ? `, ожидание ответа ${secs(e.synMs)}` : ''}${est ? '' : ', соединение не установлено'}`);
+    }
+    const failed = eps.filter((e) => e.synMs >= 1500 && !e.states.includes('Established'));
+    const slow = eps.filter((e) => e.synMs >= 1500 && e.states.includes('Established'));
+    if (failed.length) {
+      const total = failed.reduce((a, e) => a + e.synMs, 0);
+      const hasp = failed.some((e) => e.rp === 475);
+      add({ id: 'launch.conn_fail', category: 'launch', severity: 'warning', impact: 'high',
+        title: `1С пыталась подключиться к недоступным адресам (ожидание ${secs(total)})`,
+        details: failed.slice(0, 6).map((e) => `${fmtEp(e)}: нет ответа ${secs(e.synMs)}`).join('; ') + '. Каждая такая попытка задерживает запуск на время ожидания (обычно 2–21 с).',
+        recommendation: hasp
+          ? 'Если аппаратные ключи не используются — отключите их поиск (см. раздел «Лицензирование»); иначе укажите в nethasp.ini точный адрес сервера ключей.'
+          : 'Проверьте, нужен ли этот адрес: удалите из списка баз устаревшие серверы, исправьте адрес сервера лицензий или веб-сервера, проверьте брандмауэр.' });
+    }
+    if (slow.length) {
+      add({ id: 'launch.conn_slow', category: 'launch', severity: 'info', impact: 'medium',
+        title: 'Медленная установка сетевых соединений при запуске',
+        details: slow.slice(0, 6).map((e) => `${fmtEp(e)}: соединение установлено через ${secs(e.synMs)}`).join('; '),
+        recommendation: 'Проверьте качество сети до этих адресов (потери пакетов, брандмауэр, VPN).' });
+    }
+  }
+
+  // ---- частота процессора во время запуска
+  if (st.cpuPerf && st.cpuPerf.samples >= 3) {
+    param('Замер запуска', 'Производительность CPU (сред./мин., % от номинала)', `${st.cpuPerf.avg}% / ${st.cpuPerf.min}%`);
+    if (st.cpuPerf.avg < 75) {
+      const battery = c.power && c.power.onBattery;
+      add({ id: 'launch.cpu_throttled', category: 'launch', severity: 'warning', impact: 'high',
+        title: `Процессор работал на пониженной частоте во время запуска (${st.cpuPerf.avg}% от номинала)`,
+        details: 'Во время запуска 1С процессор снижал частоту: экономичный план электропитания, перегрев или ограничение питания.' + (battery ? ' Ноутбук работал от батареи.' : ''),
+        recommendation: 'Включите план «Высокая производительность»' + (battery ? ', подключите зарядное устройство' : '') + ', проверьте охлаждение (пыль, термопаста) и настройки BIOS.' });
+    }
+  }
+
+  // ---- серия замеров
+  const runs = (m.runs || []).filter((r) => r.cleanMs !== null && r.cleanMs !== undefined && ['ready', 'manual', 'timeout'].includes(r.status));
+  if (m.runs && m.runs.length > 1) {
+    param('Замер запуска', 'Серия запусков', m.runs.map((r) => `${r.n}: ${r.cleanMs !== null && r.cleanMs !== undefined ? secs(r.cleanMs) : r.status}`).join('; ') + (m.runIndex ? ` (в результате — запуск ${m.runIndex}, медиана)` : ''));
+  }
+  if (runs.length >= 2) {
+    const cold = runs[0];
+    const warm = runs.slice(1).map((r) => r.cleanMs).sort((a, b) => a - b);
+    const warmMed = warm[Math.floor((warm.length - 1) / 2)];
+    param('Замер запуска', 'Холодный / тёплый запуск', `${secs(cold.cleanMs)} / ${secs(warmMed)}`);
+    if (cold.cleanMs - warmMed >= 4000 && cold.cleanMs >= warmMed * 1.5) {
+      add({ id: 'launch.cold_slow', category: 'launch', severity: 'warning', impact: 'medium',
+        title: `Первый запуск на ${secs(cold.cleanMs - warmMed)} дольше повторных`,
+        details: `Холодный запуск: ${secs(cold.cleanMs)}, повторные: ${secs(warmMed)}. При первом запуске файлы платформы и кэша читаются с диска и проверяются антивирусом, при повторных — берутся из памяти Windows. Большая разница указывает на медленный диск или проверку файлов антивирусом.`,
+        recommendation: 'Перенесите платформу, кэш 1С и TEMP на SSD и добавьте каталоги 1С в исключения антивируса.' });
+    } else if (warmMed > 15000 && cold.cleanMs < warmMed * 1.3) {
+      add({ id: 'launch.warm_slow', category: 'launch', severity: 'info', impact: 'medium',
+        title: `Повторные запуски почти так же медленны (${secs(warmMed)})`,
+        details: 'Повторный запуск берёт файлы из памяти Windows, поэтому диск здесь не главная причина. Время уходит на процессор, сеть, сервер 1С, лицензии или код конфигурации при старте.',
+        recommendation: 'Смотрите разделы «Сеть при запуске», «Лицензирование» и нагрузку на процессор; для точного ответа включите технологический журнал в замере.' });
+    }
+    if (warm.length >= 2) {
+      const spread = warm[warm.length - 1] - warm[0];
+      if (spread >= 3000 && spread / warmMed > 0.4) {
+        add({ id: 'launch.unstable', category: 'launch', severity: 'info', impact: 'low',
+          title: `Время запуска нестабильно: разброс ${secs(spread)}`,
+          details: `Повторные запуски: ${warm.map(secs).join(', ')}. Нестабильность обычно вызывает фоновая нагрузка (обновления, антивирус, резервное копирование) или нестабильная сеть до сервера.`,
+          recommendation: 'Повторите замер в спокойное время и посмотрите раздел «Сторонние процессы».' });
+      }
+    }
+  }
+}
+
 /** Покрыт ли путь исключениями антивируса (префикс, поддержка * и %VAR%) */
 function isPathExcluded(path, exclusions, paths) {
   const p = lower(trimSlash(path));
@@ -278,6 +407,8 @@ function analyze(input) {
         title: 'Во время замера уже были запущены другие сеансы 1С',
         details: 'Часть библиотек платформы была загружена в память заранее, поэтому «холодный» запуск может быть медленнее измеренного.' });
     }
+
+    analyzeLaunchDeep(m, st, c, selBase, add, param);
   }
 
   // ======================== СИСТЕМА ========================

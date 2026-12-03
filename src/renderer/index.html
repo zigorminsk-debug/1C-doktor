@@ -101,6 +101,17 @@
                     <span>Закрыть 1С после замера</span>
                   </label>
                 </div>
+                <div class="row-2">
+                  <label class="field">
+                    <span>Количество запусков (серия замеров)</span>
+                    <select id="runs">
+                      <option value="1" selected>1 — обычный замер</option>
+                      <option value="3">3 — холодный и тёплые запуски</option>
+                      <option value="5">5 — точная медиана</option>
+                    </select>
+                  </label>
+                  <p class="hint">При серии 1С закрывается между запусками автоматически. Чтобы не вводить пароль каждый раз, укажите пользователя и пароль выше.</p>
+                </div>
               </details>
               <div class="actions">
                 <button class="btn primary big" id="startBtn" disabled>▶ Начать диагностику</button>
@@ -214,6 +225,7 @@
           <div class="card" id="timelineCard">
             <div class="card-title">Этапы запуска <span class="muted small" id="resBaseName"></span></div>
             <div class="timeline" id="timeline"></div>
+            <div class="runs hidden" id="runsInfo"></div>
             <canvas id="resChart" height="170"></canvas>
           </div>
 
