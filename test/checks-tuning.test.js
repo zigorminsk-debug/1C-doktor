@@ -139,6 +139,16 @@ test('tuning: энергосбережение сетевой карты — п�
   assert.ok(f.fix.confirm, 'нужно подтверждение: сеть пропадёт');
   assert.match(f.details, /Energy-Efficient Ethernet/);
   assert.match(f.details, /«Ethernet» \(Realtek PCIe GbE\): включено Energy-Efficient Ethernet;/, 'выключенный Green Ethernet не перечисляется');
+  // настоящие данные Windows: NdisPhysicalMedium — число; Wi-Fi без слова Wi-Fi в названии; виртуальные адаптеры
+  const real = [
+    { name: 'Беспроводная сеть', desc: 'Intel(R) Dual Band AC 8265', media: '9', mediaType: 'Native 802.11', allowTurnOff: 'Enabled', eee: [] },
+    { name: 'Ethernet 5', desc: 'Mellanox ConnectX-4 Lx Virtual Ethernet Adapter', media: '14', allowTurnOff: 'Enabled', eee: [] },
+    { name: 'vEthernet', desc: 'Hyper-V Virtual Ethernet Adapter', media: '14', virtual: true, allowTurnOff: 'Enabled', eee: [] },
+    { name: 'Ethernet', desc: 'Realtek PCIe GbE Family Controller', media: '14', mediaType: '802.3', allowTurnOff: 'Enabled', eee: [] },
+  ];
+  const rr = byId(run({ os: {}, tuning: Object.assign({}, GOOD, { nics: real }) }), 'tune.nic_power');
+  assert.deepStrictEqual(rr.fix.params.adapters, ['Ethernet'], 'только физический проводной адаптер');
+  assert.ok(!byId(run({ os: { isVirtual: true }, tuning: Object.assign({}, GOOD, { nics: real }) }), 'tune.nic_power'), 'на виртуальной машине не проверяется');
   const ok = run({ os: {}, tuning: Object.assign({}, GOOD, { nics: [{ name: 'Ethernet', media: '802.3', allowTurnOff: 'Unsupported', eee: [{ keyword: '*EEE', value: '0' }] }] }) });
   assert.ok(!byId(ok, 'tune.nic_power'));
   assert.ok(byId(ok, 'tune.ok'));

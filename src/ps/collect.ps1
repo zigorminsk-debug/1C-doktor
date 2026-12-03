@@ -910,7 +910,7 @@ try {
     $nics = @()
     try {
         foreach ($na in @(Get-NetAdapter -Physical -ErrorAction Stop | Where-Object { $_.Status -eq 'Up' })) {
-            $o = @{ name = [string]$na.Name; desc = [string]$na.InterfaceDescription; media = [string]$na.NdisPhysicalMedium; speed = [string]$na.LinkSpeed; allowTurnOff = $null; eee = @() }
+            $o = @{ name = [string]$na.Name; desc = [string]$na.InterfaceDescription; media = [string]$na.NdisPhysicalMedium; mediaType = [string]$na.PhysicalMediaType; virtual = [bool]$na.Virtual; speed = [string]$na.LinkSpeed; allowTurnOff = $null; eee = @() }
             try {
                 $pm = Get-NetAdapterPowerManagement -Name $na.Name -ErrorAction Stop
                 if ($pm) { $o.allowTurnOff = [string]$pm.AllowComputerToTurnOffDevice }

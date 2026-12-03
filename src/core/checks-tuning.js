@@ -11,6 +11,15 @@ const SLOW_TCP = new Set(['disabled', 'highlyrestricted', 'restricted']);
 const START_TEXT = { Automatic: 'автоматически', AutomaticDelayedStart: 'автоматически (отложенный)', Manual: 'вручную', Disabled: 'отключена' };
 const TCP_TEXT = { disabled: 'отключена', highlyrestricted: 'сильно ограничена', restricted: 'ограничена', normal: 'обычная', experimental: 'экспериментальная' };
 
+// NdisPhysicalMedium: 1 WirelessLan, 8 WirelessWan, 9 Native 802.11, 10 Bluetooth, 12 WiMax, 13 UWB, 16 IrDA, 20 802.15.4
+const WIRELESS_MEDIUM = new Set(['1', '8', '9', '10', '12', '13', '16', '20']);
+function isWirelessNic(n) {
+  return WIRELESS_MEDIUM.has(String(n.media)) || /wireless|802\.11|bluetooth|wwan|mobile broadband/i.test(`${n.media || ''} ${n.mediaType || ''}`) || /wi-?fi|wireless|wlan|802\.11|bluetooth/i.test(n.desc || '');
+}
+function isVirtualNic(n) {
+  return n.virtual === true || /virtual|hyper-v|vmware|vmxnet|virtio|xen|parallels|tap-windows|wintun|wireguard|vpn/i.test(n.desc || '');
+}
+
 function analyzeTuning({ c, d, selBase, bases, add, param }) {
   const tn = c.tuning;
   if (!tn) return;
@@ -117,8 +126,8 @@ function analyzeTuning({ c, d, selBase, bases, add, param }) {
 
   // ---------------- энергосбережение сетевых адаптеров
   const nicIssues = [];
-  for (const n of tn.nics || []) {
-    if (/wireless|802\.11|native 802/i.test(n.media || '') || /wi-?fi|wireless|wlan/i.test(n.desc || '')) continue;
+  for (const n of os.isVirtual ? [] : tn.nics || []) {
+    if (isWirelessNic(n) || isVirtualNic(n)) continue;
     const turnOff = n.allowTurnOff === 'Enabled';
     const eee = (n.eee || []).filter((e) => /^\d+$/.test(e.value) && e.value !== '0');
     param('Сеть', `Энергосбережение адаптера «${n.name}»`, [turnOff ? 'отключение для экономии энергии разрешено' : 'отключение запрещено', eee.length ? 'Energy Efficient Ethernet: ' + eee.map((e) => e.name || e.keyword).join(', ') : ''].filter(Boolean).join('; '));

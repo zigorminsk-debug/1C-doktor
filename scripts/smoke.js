@@ -372,6 +372,11 @@ const notice = (text, quiet) => { console.log(text); if (gha && !quiet) console.
   const disc = await engine.discover();
   const r = await engine.checkOnly({ baseKey: disc.bases[0] && disc.bases[0].key });
   assert.ok(typeof r.analysis.score === 'number');
+  if (r.collect.os && r.collect.os.isVirtual) {
+    // на виртуальной машине CI: виртуальные адаптеры и диски не дают ложных советов
+    const fake = r.analysis.findings.filter((f) => f.id === 'tune.nic_power' || f.id.startsWith('tune.write_cache'));
+    assert.strictEqual(fake.length, 0, 'ложные советы на ВМ: ' + fake.map((f) => f.title).join('; '));
+  }
   notice(`score=${r.analysis.score} findings=${r.analysis.findings.length}\n` + r.analysis.findings.map((f) => `[${f.severity}] ${f.title}`).join('\n'));
 
   console.log('\nSMOKE OK');

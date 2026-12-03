@@ -4,6 +4,11 @@
 Номера выпусков назначаются автоматически при каждом push (последний тег + 1 к патчу);
 подробный список коммитов каждого выпуска — на странице [Releases](https://github.com/zigorminsk-debug/1C-doktor/releases).
 
+## [1.5.1] — 2026-12-03
+### Исправлено
+- Энергосбережение сетевой карты: беспроводные адаптеры определяются по числовому типу среды Windows (а не только по названию),
+  виртуальные адаптеры (Hyper-V, VMware, VPN, SR-IOV) и виртуальные машины не проверяются — без ложных советов.
+
 ## [1.5.0] — 2026-12-03
 ### Добавлено
 - **Журнал изменений с откатом.** Каждое изменение настроек Windows (электропитание, исключения Защитника, SysMain, TCP, NTFS,
@@ -210,6 +215,7 @@
 - История замеров, сравнение «было → стало», экспорт отчёта в HTML/JSON.
 - Установщик `setup.exe` (NSIS), сборка в GitHub Actions с дымовым тестом на Windows.
 
+[1.5.1]: https://github.com/zigorminsk-debug/1C-doktor/releases/tag/v1.5.1
 [1.5.0]: https://github.com/zigorminsk-debug/1C-doktor/releases/tag/v1.5.0
 [1.4.1]: https://github.com/zigorminsk-debug/1C-doktor/releases/tag/v1.4.1
 [1.4.0]: https://github.com/zigorminsk-debug/1C-doktor/releases/tag/v1.4.0
