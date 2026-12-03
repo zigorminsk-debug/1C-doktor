@@ -104,7 +104,7 @@ const notice = (text) => { console.log(text); if (gha) console.log(`::notice tit
       '  $script:keep = @($c1, $c2)',
       '  Start-Sleep -Seconds 4',
       '  [System.Windows.Forms.Application]::DoEvents()',
-      '  Start-Sleep -Seconds 10',
+      '  $end = (Get-Date).AddSeconds(12); $x = 0; while ((Get-Date) -lt $end) { $x++ }',
       '})',
       '$t = New-Object System.Windows.Forms.Timer; $t.Interval = 40000; $t.Add_Tick({ $f.Close() }); $t.Start()',
       '[System.Windows.Forms.Application]::Run($f)',
