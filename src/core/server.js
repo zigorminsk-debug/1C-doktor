@@ -512,7 +512,15 @@ function analyzeServer(data, opt) {
       summary.databases.push({ dbms: 'PostgreSQL', instance: name, name: '(все базы)', dataMB: Math.round(pg.size.bytes / MB), logMB: null, recovery: '', lastFullDays: null, drive: pg.drive ? driveText(pg.drive) : '' });
     }
     if (pg.state !== 'Running') {
-      add({ id: `pg.stopped.${name}`, category: 'srv_pg', severity: 'critical', impact: 'high', title: `Служба PostgreSQL «${name}» не запущена`, recommendation: 'Запустите службу и проверьте журнал в каталоге log/pg_log.' });
+      const svc = pgSvc.find((x) => x.name === name) || {};
+      if (svc.startMode === 'Auto') {
+        add({ id: `pg.stopped.${name}`, category: 'srv_pg', severity: 'critical', impact: 'high', title: `Служба PostgreSQL «${name}» не запущена`, recommendation: 'Запустите службу и проверьте журнал в каталоге log/pg_log.' });
+      } else {
+        // экземпляр не используется — советы по настройке не нужны
+        add({ id: `pg.stopped.${name}`, category: 'srv_pg', severity: 'info', impact: 'low', title: `PostgreSQL «${name}» установлен, но не запущен (запуск: ${svc.startMode || 'вручную'})`,
+          recommendation: 'Если этот экземпляр не используется для баз 1С — всё в порядке, настройки не проверялись.' });
+        continue;
+      }
     }
     if (pg.error) {
       add({ id: `pg.err.${name}`, category: 'srv_pg', severity: 'info', impact: 'low', title: `PostgreSQL «${name}»: каталог данных не прочитан`, details: pg.error, recommendation: 'Запустите проверку от имени администратора.' });

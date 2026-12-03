@@ -4,6 +4,10 @@
 Номера выпусков назначаются автоматически при каждом push (последний тег + 1 к патчу);
 подробный список коммитов каждого выпуска — на странице [Releases](https://github.com/zigorminsk-debug/1C-doktor/releases).
 
+## [1.3.1] — 2026-12-03
+### Исправлено
+- Проверка сервера: установленный, но остановленный экземпляр PostgreSQL с ручным запуском больше не считается критичной проблемой, и его настройки не проверяются.
+
 ## [1.3.0] — 2026-12-03
 ### Добавлено — режим администратора
 - Раздел **«Сервер 1С»**: проверка сервера 1С:Предприятия и СУБД (только чтение, настройки не меняются без подтверждения).
@@ -169,6 +173,7 @@
 - История замеров, сравнение «было → стало», экспорт отчёта в HTML/JSON.
 - Установщик `setup.exe` (NSIS), сборка в GitHub Actions с дымовым тестом на Windows.
 
+[1.3.1]: https://github.com/zigorminsk-debug/1C-doktor/releases/tag/v1.3.1
 [1.3.0]: https://github.com/zigorminsk-debug/1C-doktor/releases/tag/v1.3.0
 [1.2.1]: https://github.com/zigorminsk-debug/1C-doktor/releases/tag/v1.2.1
 [1.2.0]: https://github.com/zigorminsk-debug/1C-doktor/releases/tag/v1.2.0

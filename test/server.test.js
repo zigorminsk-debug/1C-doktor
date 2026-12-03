@@ -76,6 +76,13 @@ test('analyzeServer: пустой компьютер, PostgreSQL и недост
     postgres: [{ service: 'pg', state: 'Running', dataDir: 'D:\\pg', drive: { letter: 'D', media: 'SSD' }, settings: { shared_buffers: '8GB', work_mem: '64MB', effective_cache_size: '20GB', max_locks_per_transaction: '256' } }],
   });
   assert.ok(good.findings.some((f) => f.id === 'pg.ok'));
+  // установленный, но не используемый экземпляр (как на CI-машине GitHub) — без советов по настройке
+  const idle = analyzeServer({
+    computer: 'CI', machine: { totalMemMB: 16000, freeMemMB: 12000 },
+    services: [{ kind: 'postgres', name: 'postgresql-x64-17', state: 'Stopped', startMode: 'Manual' }], processes: [],
+    postgres: [{ service: 'postgresql-x64-17', state: 'Stopped', dataDir: 'C:\\pg', settings: { shared_buffers: '128MB' } }],
+  });
+  assert.deepStrictEqual(idle.findings.map((f) => f.severity + ':' + f.id), ['info:pg.stopped.postgresql-x64-17']);
 });
 
 test('Engine.checkServer + исправления сервера не попадают в результат клиента', async () => {
