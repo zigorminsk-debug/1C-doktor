@@ -15,7 +15,9 @@ test('О программе: блок разработчика с кликабе
   for (const href of ['tel:+375293371412', 'mailto:info@csl.by', 'https://csl.by', 'https://csl.by/services/administration/', 'https://yandex.by/maps/']) {
     assert.ok(card.includes(`href="${href}`), 'ссылка ' + href);
   }
-  assert.match(card, /Компьютерная безопасность/);
+  assert.match(card, /ООО «Компьютерная безопасность»/);
+  assert.match(card, /ООО «КБ Траст»/);
+  assert.ok(!/ГК|Группа компаний/i.test(card), 'без «ГК»');
   assert.match(card, /Фабрициуса, 9/);
   assert.match(card, /337-14-12/);
   // все контакты — ссылки

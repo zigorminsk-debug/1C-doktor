@@ -5,7 +5,7 @@
   "description": "1С-Доктор: мониторинг, диагностика и ускорение запуска 1С:Предприятие 8",
   "main": "src/main/main.js",
   "author": {
-    "name": "ГК «Компьютерная безопасность»",
+    "name": "ООО «Компьютерная безопасность»",
     "email": "info@csl.by",
     "url": "https://csl.by"
   },
@@ -22,7 +22,7 @@
   "build": {
     "appId": "by.doktor1c.app",
     "productName": "1C-Doktor",
-    "copyright": "© 2026 ГК «Компьютерная безопасность» (csl.by)",
+    "copyright": "© 2026 ООО «Компьютерная безопасность», ООО «КБ Траст» (csl.by)",
     "directories": {
       "output": "dist",
       "buildResources": "build"
