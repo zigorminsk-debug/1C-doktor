@@ -77,7 +77,7 @@
   function showView(name) {
     $$('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.view === name));
     $$('.view').forEach((v) => v.classList.toggle('active', v.id === 'view-' + name));
-    if (name === 'history') loadHistory();
+    if (name === 'history') { loadHistory(); loadChanges(); }
     if (name === 'watch') loadWatch();
     if (name === 'server') loadServer();
     if (name === 'monitor' && liveChart) liveChart.draw();
@@ -565,7 +565,8 @@
       }
       for (const f of findings) if (state.fixState[f.id].status === 'running') state.fixState[f.id] = { status: 'err', message: 'нет ответа' };
       const reboot = res.some((r) => r.ok && r.result && r.result.reboot);
-      if (ok) toast(`Выполнено исправлений: ${ok}. ` + (reboot ? 'Часть изменений вступит в силу после перезагрузки Windows.' : 'Повторите замер, чтобы оценить ускорение.'), reboot ? 'warn' : 'ok', 8000);
+      const undoable = res.some((r) => r.ok && r.result && Array.isArray(r.result.undo) && r.result.undo.length);
+      if (ok) toast(`Выполнено исправлений: ${ok}. ` + (reboot ? 'Часть изменений вступит в силу после перезагрузки Windows.' : 'Повторите замер, чтобы оценить ускорение.') + (undoable ? ' Вернуть прежние настройки можно в разделе «История».' : ''), reboot ? 'warn' : 'ok', 9000);
       if (bad) toast(`Не удалось выполнить: ${bad}. Подробности — в карточках.`, 'err', 7000);
       if (ok) $('#rerunBtn').classList.replace('ghost', 'primary');
     } catch (e) {
@@ -637,6 +638,45 @@
       color: h.cleanMs <= 8000 ? '#34c27a' : h.cleanMs <= 20000 ? '#9bd34b' : h.cleanMs <= 45000 ? '#f5a524' : '#ef4f56',
     })));
   }
+  // журнал изменений настроек Windows с откатом
+  const STEP_TEXT = {
+    reg: (st) => ({ prefetcher: 'Prefetch', powerThrottling: 'регулирование мощности', hiberboot: 'быстрый запуск Windows', dnscache: 'служба DNS-клиента' }[st.id] || st.id) + (st.value === null || st.value === undefined ? ' — значение по умолчанию' : ` = ${st.value}`),
+    service: (st) => `служба ${st.name}: запуск «${({ Automatic: 'автоматически', Manual: 'вручную', Disabled: 'отключена' })[st.startType] || st.startType}»`,
+    tcp: (st) => `автонастройка TCP: ${st.level}`,
+    lastaccess: (st) => `время доступа NTFS: режим ${st.value}`,
+    nic_turnoff: (st) => `«${st.adapter}»: разрешить отключение для экономии энергии`,
+    nic_prop: (st) => `«${st.adapter}»: ${st.keyword} = ${st.value}`,
+    powerplan: () => 'прежний план электропитания',
+    defender: (st) => `удалить добавленные исключения Защитника (${(st.paths || []).length + (st.processes || []).length})`,
+    demo: () => 'прежнее состояние (демо)',
+  };
+  const stepText = (st) => (STEP_TEXT[st.kind] ? STEP_TEXT[st.kind](st) : st.kind);
+  async function loadChanges() {
+    if (typeof api.changes !== 'function') { $('#changesCard').classList.add('hidden'); return; }
+    let list = [];
+    try { list = await api.changes(); } catch (e) { /* ignore */ }
+    $('#changesEmpty').classList.toggle('hidden', list.length > 0);
+    $('#changesTable').classList.toggle('hidden', !list.length);
+    $('#changesTable tbody').innerHTML = list.map((c) => `<tr>
+      <td class="small">${esc(fmtDate(c.at))}</td>
+      <td>${esc(c.label)}${c.target === 'server' ? ' <span class="muted small">(сервер)</span>' : ''}</td>
+      <td class="small muted">${esc(c.steps.map(stepText).join('; '))}</td>
+      <td class="small">${c.restoredAt ? `<span class="muted">возвращено ${esc(fmtDate(c.restoredAt))}${c.restoreReboot ? ', нужна перезагрузка' : ''}</span>` : `<span class="state ok">действует</span>${c.reboot ? ' <span class="muted">(после перезагрузки)</span>' : ''}`}</td>
+      <td class="num">${c.restoredAt ? '' : `<button class="btn ghost fix" data-undo="${esc(c.id)}">↶ Вернуть как было</button>`}</td></tr>`).join('');
+    $$('#changesTable [data-undo]').forEach((b) => b.addEventListener('click', async () => {
+      const c = list.find((x) => x.id === b.dataset.undo);
+      if (!c) return;
+      const ok = await modal('Вернуть прежние настройки', `<p>Отменить изменение «${esc(c.label)}»?</p><ul>${c.steps.map((st) => `<li>${esc(stepText(st))}</li>`).join('')}</ul>` + (c.admin ? '<p class="muted">Потребуются права администратора (окно UAC).</p>' : ''), 'Вернуть', 'Отмена');
+      if (!ok) return;
+      b.disabled = true;
+      try {
+        const r = await api.undoChange(c.id);
+        toast('Прежние настройки возвращены' + (r && r.restoreReboot ? '. Изменение вступит в силу после перезагрузки.' : '. Повторите проверку, чтобы увидеть результат.'), r && r.restoreReboot ? 'warn' : 'ok', 7000);
+      } catch (e) { toast(e.message, 'err', 8000); }
+      loadChanges();
+    }));
+  }
+
   $('#clearHistoryBtn').addEventListener('click', async () => {
     if (!(await modal('Очистить историю', '<p>Удалить все сохранённые замеры?</p>', 'Удалить', 'Отмена'))) return;
     await api.clearHistory();

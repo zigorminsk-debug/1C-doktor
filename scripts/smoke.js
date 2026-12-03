@@ -194,7 +194,8 @@ const notice = (text, quiet) => { console.log(text); if (gha && !quiet) console.
   step('fix.ps1: настройка Windows (v1.4)');
   {
     // одноразовая ВМ CI: безопасно применить все действия и проверить, что collect.ps1 видит результат
-    const items = ['sysmain_on', 'tcp_autotuning', 'ntfs_lastaccess', 'power_throttling_off', 'dnscache_on'].map((a) => ({ id: a, action: a, params: {} }));
+    const before = c.tuning;
+    const items = ['sysmain_on', 'tcp_autotuning', 'ntfs_lastaccess', 'power_throttling_off', 'dnscache_on', 'fast_startup_off'].map((a) => ({ id: a, action: a, params: {} }));
     const tr = await ps.runJson('fix.ps1', { items }, 120000);
     notice('tuning fix: ' + JSON.stringify(tr));
     for (const a of ['tcp_autotuning', 'ntfs_lastaccess', 'power_throttling_off', 'dnscache_on']) {
@@ -208,6 +209,44 @@ const notice = (text, quiet) => { console.log(text); if (gha && !quiet) console.
     assert.ok(t2.lastAccess && t2.lastAccess.disabled, 'lastAccess disabled');
     assert.strictEqual(t2.powerThrottlingOff, true, 'PowerThrottlingOff');
     assert.strictEqual(t2.dnsCache && t2.dnsCache.start, 2, 'Dnscache Start=2');
+    assert.strictEqual(t2.fastStartup === true, false, 'HiberbootEnabled=0');
+
+    step('fix.ps1: откат изменений (restore)');
+    const steps = tr.filter((x) => x.ok && x.result && Array.isArray(x.result.undo)).flatMap((x) => x.result.undo);
+    notice('undo: ' + JSON.stringify(steps), true);
+    assert.ok(steps.some((x) => x.kind === 'reg' && x.id === 'powerThrottling'), 'undo для PowerThrottling');
+    const back = await ps.runJson('fix.ps1', { items: [{ id: 'r', action: 'restore', params: { steps } }] }, 120000);
+    assert.ok(back[0].ok, 'restore: ' + back[0].error);
+    const c3 = await ps.runJson('collect.ps1', { bases: [] }, 300000);
+    const t3 = c3.tuning || {};
+    notice('tuning after restore: ' + JSON.stringify({ before: { sysMain: before.sysMain, lastAccess: before.lastAccess, pt: before.powerThrottlingOff, dns: before.dnsCache, fs: before.fastStartup }, after: { sysMain: t3.sysMain, lastAccess: t3.lastAccess, pt: t3.powerThrottlingOff, dns: t3.dnsCache, fs: t3.fastStartup } }));
+    assert.strictEqual(t3.sysMain.startType, before.sysMain.startType, 'SysMain: прежний тип запуска');
+    assert.strictEqual(t3.powerThrottlingOff, before.powerThrottlingOff, 'PowerThrottling: прежнее значение');
+    assert.deepStrictEqual(t3.lastAccess, before.lastAccess, 'NTFS last access: прежний режим');
+    assert.strictEqual(t3.dnsCache.start, before.dnsCache.start, 'Dnscache: прежний тип запуска');
+    assert.strictEqual(t3.fastStartup, before.fastStartup, 'быстрый запуск: прежнее значение');
+    // белый список: чужие службы, неизвестные виды и параметры реестра отклоняются
+    const bad = await ps.runJson('fix.ps1', { items: [
+      { id: 'b1', action: 'restore', params: { steps: [{ kind: 'service', name: 'WinDefend', startType: 'Disabled', running: false }] } },
+      { id: 'b2', action: 'restore', params: { steps: [{ kind: 'reg', id: 'HKLM:\\SOFTWARE\\x', value: 1 }] } },
+      { id: 'b3', action: 'restore', params: { steps: [{ kind: 'shell', cmd: 'calc' }] } },
+      { id: 'b4', action: 'restore', params: { steps: [{ kind: 'tcp', level: 'normal; calc' }] } },
+    ] }, 60000);
+    for (const r of bad) assert.ok(!r.ok, 'отклонено: ' + r.id);
+    assert.match(bad[0].error, /not allowed/);
+    // исключения Защитника: откат удаляет только добавленное программой
+    const dxPath = path.join(tmp, 'dx-undo-test');
+    fs.mkdirSync(dxPath, { recursive: true });
+    const dx = await ps.runJson('fix.ps1', { items: [{ id: 'dx', action: 'defender_exclusions', params: { paths: [dxPath], processes: [] } }] }, 60000);
+    if (dx[0].ok) {
+      const u = dx[0].result.undo || [];
+      assert.ok(u.length === 1 && u[0].kind === 'defender' && u[0].paths.length === 1, 'undo Защитника: ' + JSON.stringify(u));
+      const dr = await ps.runJson('fix.ps1', { items: [{ id: 'dr', action: 'restore', params: { steps: u } }] }, 60000);
+      assert.ok(dr[0].ok, 'restore defender: ' + dr[0].error);
+    } else notice('Защитник недоступен: ' + dx[0].error, true);
+    // сетевые адаптеры: только сбор данных (перезапуск адаптера разорвал бы связь с CI)
+    assert.ok(Array.isArray(c3.tuning.nics), 'tuning.nics');
+    notice('nics: ' + JSON.stringify(c3.tuning.nics).slice(0, 1500));
   }
 
   step('fix.ps1: временный технологический журнал (techlog_on / techlog_off)');

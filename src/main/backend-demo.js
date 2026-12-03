@@ -159,6 +159,11 @@ class DemoBackend {
           { disk: 1, model: 'WDC WD10EZEX', letters: ['D'], cacheEnabled: true, powerProtected: false },
         ],
         vbs: { status: 0, running: [] },
+        fastStartup: !this.applied.has('fast_startup_off'),
+        hibernate: true,
+        nics: [{ name: 'Ethernet', desc: 'Intel(R) Ethernet Connection I219-V', media: '802.3', speed: '1 Gbps',
+          allowTurnOff: this.applied.has('nic_power') ? 'Disabled' : 'Enabled',
+          eee: [{ keyword: '*EEE', name: 'Energy Efficient Ethernet', value: this.applied.has('nic_power') ? '0' : '1', display: this.applied.has('nic_power') ? 'Off' : 'On' }] }],
       },
     };
   }
@@ -266,12 +271,23 @@ class DemoBackend {
   async fix(items, elevated) {
     await this.delay(elevated ? 1500 : 700);
     return items.map((i) => {
+      if (i.action === 'restore') {
+        for (const st of (i.params && i.params.steps) || []) if (st.kind === 'demo') this.applied.delete(st.action);
+        return { id: i.id, action: i.action, ok: true, result: { message: 'demo restore' } };
+      }
       this.applied.add(i.action);
       if (i.action === 'mssql_config') { this.serverFixes = this.serverFixes || []; this.serverFixes.push(i.params || {}); }
       if (i.action === 'clear_cache') this.cacheCleared = true;
-      return { id: i.id, action: i.action, ok: true, result: { message: 'demo' } };
+      const result = { message: 'demo' };
+      if (DEMO_UNDOABLE.has(i.action)) result.undo = [{ kind: 'demo', action: i.action }];
+      if (DEMO_REBOOT.has(i.action)) result.reboot = true;
+      return { id: i.id, action: i.action, ok: true, result };
     });
   }
 }
+
+// действия, которые в настоящем fix.ps1 возвращают шаги отката
+const DEMO_UNDOABLE = new Set(['power_high', 'defender_exclusions', 'sysmain_on', 'tcp_autotuning', 'ntfs_lastaccess', 'power_throttling_off', 'dnscache_on', 'fast_startup_off', 'nic_power']);
+const DEMO_REBOOT = new Set(['ntfs_lastaccess', 'power_throttling_off']);
 
 module.exports = { DemoBackend };

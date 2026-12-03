@@ -56,6 +56,7 @@ function createEngine() {
     backend,
     store: createStore(dataDir, demo ? 'history-demo.json' : 'history.json'),
     results: createResultStore(path.join(dataDir, demo ? 'results-demo' : 'results')),
+    changes: createStore(dataDir, demo ? 'changes-demo.json' : 'changes.json'),
     appVersion: app.getVersion(),
     ignoreNames: ['1c-doktor', '1C-Doktor', 'electron'],
     ignorePids: [process.pid],
@@ -267,6 +268,8 @@ function registerIpc() {
   handle('fix:apply', (items) => engine.applyFixes(items || []));
   handle('history:get', () => engine.getHistory());
   handle('history:clear', () => engine.clearHistory());
+  handle('changes:list', () => engine.getChanges());
+  handle('changes:undo', (id) => engine.undoChange(id));
   handle('result:get', (id) => engine.getResult(id));
   handle('dialog:pickFolder', async () => {
     const r = await dialog.showOpenDialog(win, { title: 'Каталог файловой информационной базы', properties: ['openDirectory'] });

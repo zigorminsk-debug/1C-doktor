@@ -451,6 +451,12 @@ function analyzeServer(data, opt) {
       add({ id: `sql.ple.${inst}`, category: 'srv_mssql', severity: 'warning', impact: 'high', title: `SQL Server ${inst}: страницы держатся в кэше всего ${ms.ple} с (Page life expectancy)`,
         recommendation: 'СУБД не хватает памяти, данные постоянно перечитываются с диска. Увеличьте ОЗУ / max server memory или найдите запросы со сканированием больших таблиц.' });
     }
+    if (ms.memModel) param('MS SQL Server', `${inst}: модель памяти`, ms.memModel === 'LOCK_PAGES' ? 'Lock Pages in Memory' : ms.memModel === 'LARGE_PAGES' ? 'Large Pages' : 'обычная (страницы могут выгружаться)');
+    if (ms.memModel === 'CONVENTIONAL' && maxMem < 2147483647 && (mach.totalMemMB || 0) >= 16384) {
+      add({ id: `sql.lpim.${inst}`, category: 'srv_mssql', severity: 'info', impact: 'medium', title: `SQL Server ${inst}: не включена блокировка страниц в памяти (Lock Pages in Memory)`,
+        details: 'Без этого права Windows при нехватке памяти (копирование больших файлов, резервное копирование, рост rphost) может вытеснить буферный кэш SQL Server в файл подкачки — запросы 1С внезапно замедляются в разы. max server memory уже ограничен, поэтому включение безопасно.',
+        recommendation: `Выдайте учётной записи службы (${ms.account || 'служба SQL'}) право «Блокировка страниц в памяти» (secpol.msc → Локальные политики → Назначение прав пользователя) и перезапустите службу SQL Server в нерабочее время.` });
+    }
     if (ms.ifi === 'N') {
       add({ id: `sql.ifi.${inst}`, category: 'srv_mssql', severity: 'info', impact: 'low', title: `SQL Server ${inst}: мгновенная инициализация файлов выключена`,
         recommendation: `Выдайте учётной записи службы (${ms.account || 'служба SQL'}) право «Perform volume maintenance tasks» (secpol.msc) — рост файлов данных станет мгновенным.` });

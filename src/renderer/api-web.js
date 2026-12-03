@@ -29,6 +29,8 @@
     applyFixes: (items) => call('applyFixes', items),
     history: () => call('history'),
     clearHistory: () => call('clearHistory'),
+    changes: () => call('changes'),
+    undoChange: (id) => call('undoChange', id),
     getResult: (id) => call('getResult', id),
     pickFolder: async () => window.prompt('Каталог файловой информационной базы:', 'D:\\Bases\\Buh'),
     exportReport: async (id) => { window.open('api/report/' + encodeURIComponent(id), '_blank'); return 'отчёт открыт в новой вкладке'; },

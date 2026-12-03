@@ -271,6 +271,7 @@ if ($inp -and $inp.dbms) {
             $o.tempdbFiles = [int]@(& $q "SELECT COUNT(*) AS c FROM tempdb.sys.database_files WHERE type = 0")[0].c
             $o.ple = $null
             try { $o.ple = [int64]@(& $q "SELECT TOP 1 cntr_value AS v FROM sys.dm_os_performance_counters WHERE counter_name = 'Page life expectancy' AND object_name LIKE '%Buffer Manager%'")[0].v } catch {}
+            try { $o.memModel = [string]@(& $q "SELECT sql_memory_model_desc AS v FROM sys.dm_os_sys_info")[0].v } catch {}
             try { $o.ifi = [string]@(& $q "SELECT TOP 1 instant_file_initialization_enabled AS v FROM sys.dm_server_services WHERE servicename LIKE 'SQL Server (%'")[0].v } catch {}
             $o.databases = @(& $q @"
 SELECT d.name, d.recovery_model_desc AS recovery, d.is_auto_shrink_on AS autoShrink, d.is_auto_close_on AS autoClose,

@@ -897,6 +897,35 @@ try {
         $dg = Get-CimInstance -Namespace 'root\Microsoft\Windows\DeviceGuard' -ClassName Win32_DeviceGuard -ErrorAction Stop
         if ($dg) { $tn.vbs = @{ status = [int]$dg.VirtualizationBasedSecurityStatus; running = @($dg.SecurityServicesRunning | ForEach-Object { [int]$_ }) } }
     } catch {}
+    # Fast Startup (hybrid shutdown): "shut down" does not restart the kernel
+    try {
+        $hb = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' -ErrorAction Stop
+        if ($null -ne $hb.HiberbootEnabled) { $tn.fastStartup = ([int]$hb.HiberbootEnabled -eq 1) }
+    } catch {}
+    try {
+        $hf = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Power' -ErrorAction Stop
+        if ($null -ne $hf.HibernateEnabled) { $tn.hibernate = ([int]$hf.HibernateEnabled -eq 1) }
+    } catch {}
+    # network adapters: power saving and Energy Efficient Ethernet
+    $nics = @()
+    try {
+        foreach ($na in @(Get-NetAdapter -Physical -ErrorAction Stop | Where-Object { $_.Status -eq 'Up' })) {
+            $o = @{ name = [string]$na.Name; desc = [string]$na.InterfaceDescription; media = [string]$na.NdisPhysicalMedium; speed = [string]$na.LinkSpeed; allowTurnOff = $null; eee = @() }
+            try {
+                $pm = Get-NetAdapterPowerManagement -Name $na.Name -ErrorAction Stop
+                if ($pm) { $o.allowTurnOff = [string]$pm.AllowComputerToTurnOffDevice }
+            } catch {}
+            try {
+                foreach ($ap in @(Get-NetAdapterAdvancedProperty -Name $na.Name -AllProperties -ErrorAction Stop)) {
+                    $kw = [string]$ap.RegistryKeyword
+                    if (@('*EEE', 'EnableGreenEthernet', 'AdvancedEEE', 'EEELinkAdvertisement', 'GigaLite', 'PowerSavingMode') -notcontains $kw) { continue }
+                    $o.eee += @{ keyword = $kw; value = [string](@($ap.RegistryValue) -join ','); display = [string]$ap.DisplayValue; name = [string]$ap.DisplayName }
+                }
+            } catch {}
+            $nics += $o
+        }
+    } catch {}
+    $tn.nics = $nics
     $result.tuning = $tn
 } catch { $result.errors += "tuning: $($_.Exception.Message)" }
 

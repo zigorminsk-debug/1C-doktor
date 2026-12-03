@@ -303,3 +303,8 @@ canvas { width: 100%; display: block; }
 @media (max-width: 1100px) { .srv-form { grid-template-columns: 1fr 1fr; } }
 .tbl th.num { text-align: right; }
 .tbl td .tag { margin-left: 6px; }
+
+/* журнал изменений настроек */
+#changesTable .state.ok { color: var(--green); }
+#changesTable td.num { white-space: nowrap; }
+#changesTable td:nth-child(3) { max-width: 360px; }

@@ -68,6 +68,10 @@ async function run(win, dir) {
   await click('.nav-item[data-view="history"]');
   await sleep(1200);
   await shot('07-history');
+  await scrollTo('#changesCard');
+  await sleep(300);
+  await shot('13-changes');
+  await js(`document.querySelector('.main').scrollTop = 0; true`);
 
   // 7. Фоновое наблюдение (демо-данные за неделю)
   await click('.nav-item[data-view="watch"]');

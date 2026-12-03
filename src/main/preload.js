@@ -17,6 +17,8 @@ contextBridge.exposeInMainWorld('doctor', {
   applyFixes: (items) => call('fix:apply', items),
   history: () => call('history:get'),
   clearHistory: () => call('history:clear'),
+  changes: () => call('changes:list'),
+  undoChange: (id) => call('changes:undo', id),
   getResult: (id) => call('result:get', id),
   pickFolder: () => call('dialog:pickFolder'),
   exportReport: (id) => call('report:export', id),

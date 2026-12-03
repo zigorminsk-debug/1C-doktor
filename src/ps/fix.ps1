@@ -145,16 +145,25 @@ function Action-CleanTemp($p) {
     return @{ message = "removed=$removed freed=$freed failed=$failed"; freed = $freed; removed = $removed; failed = $failed }
 }
 
+function Get-ActivePlan {
+    $out = (& powercfg.exe /getactivescheme) -join ' '
+    if ($out -match '([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})') { return $Matches[1].ToLowerInvariant() }
+    return $null
+}
+
 function Action-PowerHigh($p) {
     $high = '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c'
+    $prev = Get-ActivePlan
+    $undo = @()
+    if ($prev -and $prev -ne $high) { $undo += @{ kind = 'powerplan'; guid = $prev } }
     & powercfg.exe /setactive $high 2>$null | Out-Null
-    if ($LASTEXITCODE -eq 0) { return @{ message = "active=$high" } }
+    if ($LASTEXITCODE -eq 0) { return @{ message = "active=$high"; undo = $undo } }
     # plan hidden (Modern Standby systems) - duplicate it
     $out = (& powercfg.exe /duplicatescheme $high) -join ' '
     if ($out -match '([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})') {
         $g = $Matches[1]
         & powercfg.exe /setactive $g | Out-Null
-        if ($LASTEXITCODE -eq 0) { return @{ message = "active=$g" } }
+        if ($LASTEXITCODE -eq 0) { return @{ message = "active=$g"; undo = $undo } }
     }
     # last resort: set the "best performance" overlay of the balanced plan
     try {
@@ -167,9 +176,15 @@ function Action-PowerHigh($p) {
 function Action-DefenderExclusions($p) {
     $paths = @($p.paths | Where-Object { $_ })
     $procs = @($p.processes | Where-Object { $_ })
+    $hadP = @(); $hadX = @()
+    try { $mp = Get-MpPreference -ErrorAction Stop; $hadP = @($mp.ExclusionPath | Where-Object { $_ } | ForEach-Object { ([string]$_).TrimEnd('\').ToLowerInvariant() }); $hadX = @($mp.ExclusionProcess | Where-Object { $_ } | ForEach-Object { ([string]$_).ToLowerInvariant() }) } catch {}
+    $newP = @($paths | Where-Object { $hadP -notcontains ([string]$_).TrimEnd('\').ToLowerInvariant() })
+    $newX = @($procs | Where-Object { $hadX -notcontains ([string]$_).ToLowerInvariant() })
     if ($paths.Count -gt 0) { Add-MpPreference -ExclusionPath $paths }
     if ($procs.Count -gt 0) { Add-MpPreference -ExclusionProcess $procs }
-    return @{ message = "paths=$($paths.Count) processes=$($procs.Count)" }
+    $undo = @()
+    if ($newP.Count -or $newX.Count) { $undo += @{ kind = 'defender'; paths = $newP; processes = $newX } }
+    return @{ message = "paths=$($paths.Count) processes=$($procs.Count)"; undo = $undo }
 }
 
 # MS SQL Server settings: only a fixed whitelist of operations (sp_configure / ALTER DATABASE SET option)
@@ -248,47 +263,218 @@ function Action-SetConf($p) {
 }
 
 
-# ---------------- Windows performance tuning (v1.4) ----------------
+# ---------------- Windows performance tuning (v1.4+) ----------------
+# Every action returns "undo": a list of steps for Action-Restore that bring the previous state back.
+# Registry locations are addressed by fixed ids only (no free-form paths from the input).
+$RegIds = @{
+    prefetcher      = @{ key = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters'; name = 'EnablePrefetcher' }
+    powerThrottling = @{ key = 'HKLM:\SYSTEM\CurrentControlSet\Control\Power\PowerThrottling'; name = 'PowerThrottlingOff' }
+    hiberboot       = @{ key = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power'; name = 'HiberbootEnabled' }
+    dnscache        = @{ key = 'HKLM:\SYSTEM\CurrentControlSet\Services\Dnscache'; name = 'Start' }
+}
+$NicKeywords = @('*EEE', 'EnableGreenEthernet', 'AdvancedEEE', 'EEELinkAdvertisement', 'GigaLite', 'PowerSavingMode')
+
 function Set-RegDword([string]$key, [string]$name, [int]$value) {
     if (-not (Test-Path -LiteralPath $key)) { New-Item -Path $key -Force | Out-Null }
     New-ItemProperty -LiteralPath $key -Name $name -PropertyType DWord -Value $value -Force | Out-Null
 }
 
+function Get-RegId([string]$id) {
+    $r = $RegIds[$id]
+    if (-not $r) { throw "Unknown registry id: $id" }
+    $v = $null
+    try { $v = (Get-ItemProperty -LiteralPath $r.key -ErrorAction Stop).($r.name) } catch {}
+    if ($null -ne $v) { $v = [int]$v }
+    return $v
+}
+
+function Set-RegId([string]$id, $value) {
+    $r = $RegIds[$id]
+    if (-not $r) { throw "Unknown registry id: $id" }
+    if ($null -eq $value) { Remove-ItemProperty -LiteralPath $r.key -Name $r.name -ErrorAction SilentlyContinue }
+    else { Set-RegDword $r.key $r.name ([int]$value) }
+}
+
+function Get-TcpAutoTuning {
+    try { $ts = Get-NetTCPSetting -SettingName Internet -ErrorAction Stop | Select-Object -First 1; if ($ts.AutoTuningLevelLocal) { return ([string]$ts.AutoTuningLevelLocal).ToLowerInvariant() } } catch {}
+    return $null
+}
+
+function Get-LastAccessValue {
+    # fsutil "disablelastaccess" values: 0 user managed enabled, 1 user managed disabled, 2 system managed enabled, 3 system managed disabled
+    try {
+        $raw = [int64](Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -ErrorAction Stop).NtfsDisableLastAccessUpdate
+        if ($raw -lt 0) { $raw = $raw + 4294967296 }
+        return [int](($raw -band 1) + $(if ($raw -band [int64]2147483648) { 2 } else { 0 }))
+    } catch { return $null }
+}
+
 function Action-SysMainOn($p) {
     $msg = @()
+    $undo = @()
+    $svc = Get-Service -Name SysMain -ErrorAction Stop
+    $undo += @{ kind = 'service'; name = 'SysMain'; startType = [string]$svc.StartType; running = ([string]$svc.Status -eq 'Running') }
     Set-Service -Name SysMain -StartupType Automatic -ErrorAction Stop
     try { Start-Service -Name SysMain -ErrorAction Stop; $msg += 'SysMain=Running' } catch { $msg += 'SysMain=Automatic (start after reboot)' }
-    $pfKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters'
-    $cur = $null
-    try { $cur = (Get-ItemProperty -LiteralPath $pfKey -ErrorAction Stop).EnablePrefetcher } catch {}
-    if ($null -ne $cur -and [int]$cur -ne 3) { Set-RegDword $pfKey 'EnablePrefetcher' 3; $msg += 'EnablePrefetcher=3' }
-    return @{ message = ($msg -join ' ') }
+    $cur = Get-RegId 'prefetcher'
+    if ($null -ne $cur -and $cur -ne 3) { $undo += @{ kind = 'reg'; id = 'prefetcher'; value = $cur }; Set-RegId 'prefetcher' 3; $msg += 'EnablePrefetcher=3' }
+    return @{ message = ($msg -join ' '); undo = $undo }
 }
 
 function Action-TcpAutoTuning($p) {
+    $prev = Get-TcpAutoTuning
     $out = (& netsh.exe int tcp set global autotuninglevel=normal) -join ' '
     if ($LASTEXITCODE -ne 0) { throw "netsh failed: $out" }
-    return @{ message = 'autotuninglevel=normal' }
+    $undo = @()
+    if ($prev -and $prev -ne 'normal') { $undo += @{ kind = 'tcp'; level = $prev } }
+    return @{ message = 'autotuninglevel=normal'; undo = $undo }
 }
 
 function Action-NtfsLastAccess($p) {
+    $prev = Get-LastAccessValue
     $out = (& fsutil.exe behavior set disablelastaccess 1) -join ' '
     if ($LASTEXITCODE -ne 0) { throw "fsutil failed: $out" }
-    return @{ message = 'disablelastaccess=1 (after reboot)'; reboot = $true }
+    $undo = @()
+    if ($null -ne $prev -and $prev -ne 1) { $undo += @{ kind = 'lastaccess'; value = $prev } }
+    return @{ message = 'disablelastaccess=1 (after reboot)'; reboot = $true; undo = $undo }
 }
 
 function Action-PowerThrottlingOff($p) {
-    Set-RegDword 'HKLM:\SYSTEM\CurrentControlSet\Control\Power\PowerThrottling' 'PowerThrottlingOff' 1
-    return @{ message = 'PowerThrottlingOff=1 (after reboot)'; reboot = $true }
+    $prev = Get-RegId 'powerThrottling'
+    Set-RegId 'powerThrottling' 1
+    return @{ message = 'PowerThrottlingOff=1 (after reboot)'; reboot = $true; undo = @(@{ kind = 'reg'; id = 'powerThrottling'; value = $prev }) }
 }
 
 function Action-DnsCacheOn($p) {
-    Set-RegDword 'HKLM:\SYSTEM\CurrentControlSet\Services\Dnscache' 'Start' 2
+    $prev = Get-RegId 'dnscache'
+    Set-RegId 'dnscache' 2
     $started = $false
     try { Start-Service -Name Dnscache -ErrorAction Stop; $started = $true } catch {}
-    return @{ message = $(if ($started) { 'Dnscache=Running' } else { 'Dnscache=Automatic (after reboot)' }); reboot = (-not $started) }
+    return @{ message = $(if ($started) { 'Dnscache=Running' } else { 'Dnscache=Automatic (after reboot)' }); reboot = (-not $started); undo = @(@{ kind = 'reg'; id = 'dnscache'; value = $prev }) }
 }
 
+function Action-FastStartupOff($p) {
+    $prev = Get-RegId 'hiberboot'
+    Set-RegId 'hiberboot' 0
+    return @{ message = 'HiberbootEnabled=0'; undo = @(@{ kind = 'reg'; id = 'hiberboot'; value = $prev }) }
+}
+
+function Set-NicTurnOff([string]$name, [string]$state) {
+    # state: Enabled | Disabled. Set-NetAdapterPowerManagement first, PnPCapabilities as a fallback.
+    try { Set-NetAdapterPowerManagement -Name $name -AllowComputerToTurnOffDevice $state -ErrorAction Stop; return 'cmdlet' } catch {}
+    $na = Get-NetAdapter -Name $name -ErrorAction Stop
+    $guid = ([string]$na.InterfaceGuid).ToLowerInvariant()
+    $cls = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}'
+    foreach ($k in (Get-ChildItem -LiteralPath $cls -ErrorAction Stop)) {
+        $v = Get-ItemProperty -LiteralPath $k.PSPath -ErrorAction SilentlyContinue
+        if ($v -and ([string]$v.NetCfgInstanceId).ToLowerInvariant() -eq $guid) {
+            if ($state -eq 'Disabled') { Set-RegDword ($k.PSPath) 'PnPCapabilities' 24 }
+            else { Remove-ItemProperty -LiteralPath $k.PSPath -Name 'PnPCapabilities' -ErrorAction SilentlyContinue }
+            return 'registry'
+        }
+    }
+    throw "Adapter registry key not found: $name"
+}
+
+function Action-NicPower($p) {
+    $msg = @()
+    $undo = @()
+    $reboot = $false
+    foreach ($name in @($p.adapters | Where-Object { $_ })) {
+        $na = Get-NetAdapter -Name ([string]$name) -Physical -ErrorAction Stop
+        $pm = $null
+        try { $pm = Get-NetAdapterPowerManagement -Name $na.Name -ErrorAction Stop } catch {}
+        if ($pm -and [string]$pm.AllowComputerToTurnOffDevice -eq 'Enabled') {
+            $how = Set-NicTurnOff $na.Name 'Disabled'
+            if ($how -eq 'registry') { $reboot = $true }
+            $undo += @{ kind = 'nic_turnoff'; adapter = [string]$na.Name; state = 'Enabled' }
+            $msg += "$($na.Name): turn-off=Disabled ($how)"
+        }
+        foreach ($ap in @(Get-NetAdapterAdvancedProperty -Name $na.Name -AllProperties -ErrorAction SilentlyContinue)) {
+            $kw = [string]$ap.RegistryKeyword
+            if ($NicKeywords -notcontains $kw) { continue }
+            $prev = [string](@($ap.RegistryValue) -join ',')
+            if ($prev -eq '0' -or $prev -notmatch '^\d+$') { continue }
+            Set-NetAdapterAdvancedProperty -Name $na.Name -RegistryKeyword $kw -RegistryValue '0' -NoRestart -ErrorAction Stop
+            $undo += @{ kind = 'nic_prop'; adapter = [string]$na.Name; keyword = $kw; value = $prev }
+            $msg += "$($na.Name): $kw=0"
+            $script:nicRestart = $true
+        }
+        if ($script:nicRestart) { Restart-NetAdapter -Name $na.Name -Confirm:$false -ErrorAction SilentlyContinue; $script:nicRestart = $false }
+    }
+    if (-not $msg.Count) { $msg += 'nothing to change' }
+    return @{ message = ($msg -join '; '); reboot = $reboot; undo = $undo }
+}
+
+# Restore the state saved by a previous action ("undo" steps). Only whitelisted kinds and values.
+function Action-Restore($p) {
+    $done = @()
+    $reboot = $false
+    $steps = @($p.steps)
+    [array]::Reverse($steps)
+    foreach ($st in $steps) {
+        switch ([string]$st.kind) {
+            'reg' {
+                $v = $null
+                if ($null -ne $st.value) { $v = [int]$st.value }
+                Set-RegId ([string]$st.id) $v
+                $done += "reg:$($st.id)=$v"
+                if (@('powerThrottling', 'dnscache') -contains [string]$st.id) { $reboot = $true }
+            }
+            'service' {
+                if (@('SysMain', 'Dnscache') -notcontains [string]$st.name) { throw "Service not allowed: $($st.name)" }
+                $t = [string]$st.startType
+                if (@('Automatic', 'Manual', 'Disabled') -notcontains $t) { $t = 'Manual' }
+                if (-not $st.running) { Stop-Service -Name $st.name -Force -ErrorAction SilentlyContinue }
+                Set-Service -Name $st.name -StartupType $t -ErrorAction Stop
+                $done += "service:$($st.name)=$t"
+            }
+            'tcp' {
+                $lvl = ([string]$st.level).ToLowerInvariant()
+                if (@('normal', 'disabled', 'highlyrestricted', 'restricted', 'experimental') -notcontains $lvl) { throw "Bad level: $lvl" }
+                $out = (& netsh.exe int tcp set global "autotuninglevel=$lvl") -join ' '
+                if ($LASTEXITCODE -ne 0) { throw "netsh failed: $out" }
+                $done += "tcp=$lvl"
+            }
+            'lastaccess' {
+                $v = [int]$st.value
+                if ($v -lt 0 -or $v -gt 3) { throw "Bad value: $v" }
+                $out = (& fsutil.exe behavior set disablelastaccess $v) -join ' '
+                if ($LASTEXITCODE -ne 0) { throw "fsutil failed: $out" }
+                $reboot = $true
+                $done += "lastaccess=$v"
+            }
+            'nic_turnoff' {
+                $state = $(if ([string]$st.state -eq 'Disabled') { 'Disabled' } else { 'Enabled' })
+                $how = Set-NicTurnOff ([string]$st.adapter) $state
+                if ($how -eq 'registry') { $reboot = $true }
+                $done += "nic:$($st.adapter) turn-off=$state"
+            }
+            'nic_prop' {
+                if ($NicKeywords -notcontains [string]$st.keyword) { throw "Keyword not allowed: $($st.keyword)" }
+                if ([string]$st.value -notmatch '^\d+$') { throw "Bad value: $($st.value)" }
+                Set-NetAdapterAdvancedProperty -Name ([string]$st.adapter) -RegistryKeyword ([string]$st.keyword) -RegistryValue ([string]$st.value) -ErrorAction Stop
+                $done += "nic:$($st.adapter) $($st.keyword)=$($st.value)"
+            }
+            'powerplan' {
+                $g = [string]$st.guid
+                if ($g -notmatch '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$') { throw "Bad plan: $g" }
+                & powercfg.exe /setactive $g | Out-Null
+                if ($LASTEXITCODE -ne 0) { throw "powercfg failed for $g" }
+                $done += "powerplan=$g"
+            }
+            'defender' {
+                $paths = @($st.paths | Where-Object { $_ })
+                $procs = @($st.processes | Where-Object { $_ })
+                if ($paths.Count -gt 0) { Remove-MpPreference -ExclusionPath $paths -ErrorAction Stop }
+                if ($procs.Count -gt 0) { Remove-MpPreference -ExclusionProcess $procs -ErrorAction Stop }
+                $done += "defender: paths=$($paths.Count) processes=$($procs.Count)"
+            }
+            default { throw "Unknown restore kind: $($st.kind)" }
+        }
+    }
+    return @{ message = ($done -join '; '); reboot = $reboot }
+}
 
 $inp = [IO.File]::ReadAllText($InputFile) | ConvertFrom-Json
 $results = New-Object System.Collections.ArrayList
@@ -312,6 +498,9 @@ foreach ($item in @($inp.items)) {
             'ntfs_lastaccess'     { $res = Action-NtfsLastAccess $item.params }
             'power_throttling_off' { $res = Action-PowerThrottlingOff $item.params }
             'dnscache_on'         { $res = Action-DnsCacheOn $item.params }
+            'fast_startup_off'    { $res = Action-FastStartupOff $item.params }
+            'nic_power'           { $res = Action-NicPower $item.params }
+            'restore'             { $res = Action-Restore $item.params }
             default               { throw "Unknown action: $($item.action)" }
         }
         $r.ok = $true

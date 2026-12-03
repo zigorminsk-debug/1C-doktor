@@ -32,6 +32,7 @@ class Engine {
     this.backend = o.backend;
     this.store = o.store;
     this.results = o.results || null; // { save(result), load(id), remove(id) }
+    this.changes = o.changes || null; // журнал изменений настроек: { load(), save(list) }
     this.emit = o.emit || (() => {});
     this.appVersion = o.appVersion || '0.0.0';
     this.ignoreNames = o.ignoreNames || [];
@@ -608,7 +609,8 @@ class Engine {
   }
 
   // ------------------------------------------------------------------ fixes
-  async applyFixes(items, target) {
+  /** Выполнить действия fix.ps1: без повышения прав — сразу, требующие администратора — одним окном UAC */
+  async runFixItems(items) {
     const d = this.lastDiscover || {};
     const plain = items.filter((i) => !i.admin || d.isAdmin);
     const elevated = items.filter((i) => i.admin && !d.isAdmin);
@@ -622,12 +624,18 @@ class Engine {
         for (const i of elevated) results.push({ id: i.id, action: i.action, ok: false, error: e.message });
       }
     }
+    return results;
+  }
+
+  async applyFixes(items, target) {
+    const results = await this.runFixItems(items);
     const byId = new Map(items.map((i) => [i.id, i]));
     const out = results.map((r) => {
       let err = r.error;
       if (err && /1C_RUNNING/.test(err)) err = 'Закройте все окна 1С и повторите';
       return Object.assign({}, r, { error: err, label: (byId.get(r.id) || {}).label, at: Date.now() });
     });
+    this.recordChanges(out, byId, target);
     if (target === 'server') {
       if (this.lastServer) {
         this.lastServer.fixes = (this.lastServer.fixes || []).concat(out);
@@ -638,6 +646,37 @@ class Engine {
       this.updateHistoryFixes(this.lastResult);
     }
     return out;
+  }
+
+  // ------------------------------------------------------------------ журнал изменений и откат
+  /** Изменения настроек Windows, которые можно вернуть (fix.ps1 возвращает шаги «undo») */
+  recordChanges(out, byId, target) {
+    if (!this.changes) return;
+    const fresh = [];
+    for (const r of out) {
+      const steps = r.ok && r.result && Array.isArray(r.result.undo) ? r.result.undo.filter((x) => x && x.kind) : [];
+      if (!steps.length) continue;
+      const item = byId.get(r.id) || {};
+      fresh.push({ id: `ch-${Date.now().toString(36)}-${fresh.length}`, at: r.at || Date.now(), findingId: r.id, action: r.action, label: item.label || r.action,
+        target: target || 'client', computer: (this.lastDiscover || {}).computer || '', admin: !!item.admin, steps, reboot: !!(r.result && r.result.reboot), restoredAt: null });
+    }
+    if (!fresh.length) return;
+    try { this.changes.save(fresh.reverse().concat(this.getChanges()).slice(0, 200)); } catch (e) { /* ignore */ }
+  }
+
+  getChanges() { try { return this.changes ? this.changes.load() : []; } catch (e) { return []; } }
+
+  async undoChange(id) {
+    const list = this.getChanges();
+    const ch = list.find((x) => x.id === id);
+    if (!ch) throw new Error('Изменение не найдено');
+    if (ch.restoredAt) throw new Error('Это изменение уже отменено');
+    const [r] = await this.runFixItems([{ id: 'undo-' + ch.id, action: 'restore', params: { steps: ch.steps }, admin: ch.admin }]);
+    if (!r || !r.ok) throw new Error('Не удалось вернуть прежние настройки: ' + ((r && r.error) || 'нет ответа'));
+    ch.restoredAt = Date.now();
+    ch.restoreReboot = !!(r.result && r.result.reboot);
+    try { this.changes.save(list); } catch (e) { /* ignore */ }
+    return ch;
   }
 
   // ------------------------------------------------------------------ history

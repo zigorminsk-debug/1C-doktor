@@ -96,7 +96,7 @@ function demoServer(state) {
       instance: '.', service: 'MSSQLSERVER', account: 'NT Service\\MSSQLSERVER',
       version: { v: '15.0.4365.2', e: 'Standard Edition (64-bit)', l: 'RTM' },
       config: { 'max server memory (MB)': maxMem, 'min server memory (MB)': 0, 'max degree of parallelism': maxdop, 'cost threshold for parallelism': 5, 'optimize for ad hoc workloads': 0 },
-      tempdbFiles: 1, ple: maxMem < 2147483647 ? 2140 : 212, ifi: 'N',
+      tempdbFiles: 1, ple: maxMem < 2147483647 ? 2140 : 212, ifi: 'N', memModel: 'CONVENTIONAL',
       databases: [
         { name: 'buh_main', recovery: 'FULL', autoShrink: !noShrink, autoClose: false, autoStats: true, rcsi: false, compat: 150, logWait: 'LOG_BACKUP', dataMB: 48210, logMB: 61340,
           dataFile: 'D:\\SQLData\\buh_main.mdf', logFile: 'E:\\SQLLog\\buh_main_log.ldf', logPercentGrowth: 1, lastFull: iso(864e5 * 0.6), lastLog: null,

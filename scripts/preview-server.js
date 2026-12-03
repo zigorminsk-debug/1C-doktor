@@ -26,6 +26,7 @@ const engine = new Engine({
   backend: new DemoBackend(),
   store: createStore(DATA),
   results: createResultStore(path.join(DATA, 'results')),
+  changes: createStore(DATA, 'changes.json'),
   appVersion: pkg.version,
   emit: (ev) => {
     const data = 'data: ' + JSON.stringify(ev) + '\n\n';
@@ -57,6 +58,8 @@ const methods = {
   applyFixes: (items) => engine.applyFixes(items || []),
   history: () => engine.getHistory(),
   clearHistory: () => engine.clearHistory(),
+  changes: () => engine.getChanges(),
+  undoChange: (id) => engine.undoChange(id),
   getResult: (id) => engine.getResult(id),
   serverCheck: (o) => engine.checkServer(o || {}),
   serverLast: () => engine.getServerResult(),

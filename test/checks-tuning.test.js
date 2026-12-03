@@ -101,7 +101,7 @@ test('tuning: исправления в демо-режиме снимают н�
   const base = { id: 'f', name: 'Б', type: 'file', path: 'D:\\Bases\\Buh' };
   const r1 = run(await b.collect({ bases: [base] }), { base }, [base]);
   const fixes = r1.findings.filter((f) => f.id.startsWith('tune.') && f.fix).map((f) => f.fix.action).sort();
-  assert.deepStrictEqual(fixes, ['sysmain_on', 'tcp_autotuning']);
+  assert.deepStrictEqual(fixes, ['fast_startup_off', 'nic_power', 'sysmain_on', 'tcp_autotuning']);
   await b.fix(fixes.map((action) => ({ id: action, action })), true);
   const r2 = run(await b.collect({ bases: [base] }), { base }, [base]);
   assert.ok(byId(r2, 'tune.ok'));
@@ -110,7 +110,77 @@ test('tuning: исправления в демо-режиме снимают н�
 test('tuning: fix.ps1 знает все действия анализатора', () => {
   const fs = require('fs');
   const ps = fs.readFileSync(require.resolve('../src/ps/fix.ps1'), 'utf8');
-  for (const a of ['sysmain_on', 'tcp_autotuning', 'ntfs_lastaccess', 'power_throttling_off', 'dnscache_on']) {
+  for (const a of ['sysmain_on', 'tcp_autotuning', 'ntfs_lastaccess', 'power_throttling_off', 'dnscache_on', 'fast_startup_off', 'nic_power', 'restore']) {
     assert.match(ps, new RegExp(`'${a}'\\s+\\{`), a);
   }
+});
+
+test('tuning: быстрый запуск Windows — совет с исправлением; на сервере не проверяется', () => {
+  const r = run({ os: { caption: 'Windows 11 Pro', uptimeHours: 24 * 20 }, tuning: Object.assign({}, GOOD, { fastStartup: true }) });
+  const f = byId(r, 'tune.fast_startup');
+  assert.strictEqual(f.fix.action, 'fast_startup_off');
+  assert.strictEqual(f.impact, 'medium');
+  assert.match(f.details, /20 дн/);
+  assert.ok(!byId(run({ os: { caption: 'Windows 11 Pro' }, tuning: Object.assign({}, GOOD, { fastStartup: false }) }), 'tune.fast_startup'));
+  assert.ok(!byId(run({ os: { caption: 'Windows Server 2019' }, tuning: Object.assign({}, GOOD, { fastStartup: true }) }), 'tune.fast_startup'));
+});
+
+test('tuning: энергосбережение сетевой карты — проводные адаптеры, подтверждение перед исправлением', () => {
+  const nics = [
+    { name: 'Ethernet', desc: 'Realtek PCIe GbE', media: '802.3', allowTurnOff: 'Disabled', eee: [{ keyword: '*EEE', name: 'Energy-Efficient Ethernet', value: '1' }, { keyword: 'EnableGreenEthernet', name: 'Green Ethernet', value: '0' }] },
+    { name: 'Wi-Fi', desc: 'Intel Wi-Fi 6 AX201', media: 'Native 802.11', allowTurnOff: 'Enabled', eee: [] },
+    { name: 'Ethernet 2', desc: 'Intel I219-V', media: '802.3', allowTurnOff: 'Enabled', eee: [] },
+  ];
+  const base = { id: 's', name: 'УТ', type: 'server' };
+  const r = run({ os: {}, tuning: Object.assign({}, GOOD, { nics }) }, { base }, [base]);
+  const f = byId(r, 'tune.nic_power');
+  assert.strictEqual(f.severity, 'warning');
+  assert.deepStrictEqual(f.fix.params.adapters, ['Ethernet', 'Ethernet 2'], 'Wi-Fi не трогаем');
+  assert.ok(f.fix.confirm, 'нужно подтверждение: сеть пропадёт');
+  assert.match(f.details, /Energy-Efficient Ethernet/);
+  assert.match(f.details, /«Ethernet» \(Realtek PCIe GbE\): включено Energy-Efficient Ethernet;/, 'выключенный Green Ethernet не перечисляется');
+  const ok = run({ os: {}, tuning: Object.assign({}, GOOD, { nics: [{ name: 'Ethernet', media: '802.3', allowTurnOff: 'Unsupported', eee: [{ keyword: '*EEE', value: '0' }] }] }) });
+  assert.ok(!byId(ok, 'tune.nic_power'));
+  assert.ok(byId(ok, 'tune.ok'));
+});
+
+test('журнал изменений: исправление запоминается и откатывается', { timeout: 30000 }, async () => {
+  const { Engine } = require('../src/main/engine');
+  const { DemoBackend } = require('../src/main/backend-demo');
+  const mem = () => { let l = []; return { load: () => l.slice(), save: (x) => { l = x.slice(); } }; };
+  const backend = new DemoBackend({ speed: 50 });
+  const engine = new Engine({ backend, store: mem(), changes: mem(), appVersion: 't' });
+  await engine.discover();
+  const r1 = await engine.checkOnly({});
+  const fs1 = r1.analysis.findings.filter((f) => ['tune.sysmain_off', 'system.power', 'cache.temp'].includes(f.id) && f.fix);
+  assert.strictEqual(fs1.length, 3);
+  const out = await engine.applyFixes(fs1.map((f) => ({ id: f.id, action: f.fix.action, params: f.fix.params, admin: !!f.fix.admin, label: f.fix.label })));
+  assert.ok(out.every((x) => x.ok));
+  const ch = engine.getChanges();
+  assert.deepStrictEqual(ch.map((c) => c.action).sort(), ['power_high', 'sysmain_on'], 'очистка TEMP не откатывается и в журнал не попадает');
+  const r2 = await engine.checkOnly({});
+  assert.ok(!r2.analysis.findings.some((f) => f.id === 'tune.sysmain_off'));
+  const sm = ch.find((c) => c.action === 'sysmain_on');
+  assert.ok(sm.admin);
+  const back = await engine.undoChange(sm.id);
+  assert.ok(back.restoredAt);
+  await assert.rejects(() => engine.undoChange(sm.id), /уже отменено/);
+  const r3 = await engine.checkOnly({});
+  assert.ok(r3.analysis.findings.some((f) => f.id === 'tune.sysmain_off'), 'после отката проблема снова видна');
+  assert.ok(!engine.getChanges().find((c) => c.action === 'power_high').restoredAt, 'другие изменения остаются в силе');
+});
+
+test('fix.ps1: каждое системное исправление возвращает шаги отката, restore — по белому списку', () => {
+  const fs = require('fs');
+  const ps = fs.readFileSync(require.resolve('../src/ps/fix.ps1'), 'utf8');
+  for (const fn of ['Action-SysMainOn', 'Action-TcpAutoTuning', 'Action-NtfsLastAccess', 'Action-PowerThrottlingOff', 'Action-DnsCacheOn', 'Action-FastStartupOff', 'Action-NicPower', 'Action-PowerHigh', 'Action-DefenderExclusions']) {
+    const body = ps.slice(ps.indexOf('function ' + fn), ps.indexOf('\n}\n', ps.indexOf('function ' + fn)));
+    assert.match(body, /undo/, fn + ' возвращает undo');
+  }
+  const restore = ps.slice(ps.indexOf('function Action-Restore'));
+  for (const kind of ['reg', 'service', 'tcp', 'lastaccess', 'nic_turnoff', 'nic_prop', 'powerplan', 'defender']) assert.match(restore, new RegExp(`'${kind}' \\{`), kind);
+  assert.match(restore, /Unknown restore kind/);
+  assert.match(restore, /Service not allowed/);
+  // реестр — только по фиксированным идентификаторам
+  assert.match(ps, /Unknown registry id/);
 });

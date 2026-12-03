@@ -349,6 +349,15 @@
           </table>
           <div id="historyEmpty" class="muted hidden" style="padding:16px">История пуста.</div>
         </div>
+        <div class="card" id="changesCard">
+          <div class="card-title">Изменённые настройки Windows <span class="muted small" style="font-weight:400">— любое изменение можно вернуть как было</span></div>
+          <table class="tbl" id="changesTable">
+            <thead><tr><th>Дата</th><th>Изменение</th><th>Что будет возвращено</th><th>Состояние</th><th></th></tr></thead>
+            <tbody></tbody>
+          </table>
+          <div id="changesEmpty" class="muted hidden" style="padding:12px 6px">Программа ещё не меняла настройки Windows. Исправления, которые можно откатить
+            (электропитание, исключения Защитника, службы, сеть, NTFS), появятся здесь автоматически.</div>
+        </div>
       </section>
 
       <!-- ===================== SERVER ===================== -->
@@ -503,6 +512,7 @@
             <li>Технологический журнал не удаляется: <code>logcfg.xml</code> переименовывается и может быть возвращён.</li>
             <li>Очистка кэша удаляет только каталоги кэша конфигураций (GUID), пользовательские настройки сохраняются.</li>
             <li>Действия, требующие прав администратора, выполняются только после подтверждения в окне UAC.</li>
+            <li>Изменения настроек Windows записываются в журнал с прежними значениями: «История» → «Изменённые настройки Windows» → «Вернуть как было».</li>
           </ul>
         </div>
         <div class="card about dev-card" id="devCard">

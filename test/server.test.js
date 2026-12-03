@@ -51,6 +51,11 @@ test('analyzeServer: демо-сервер 1С + MS SQL — ключевые п�
   const bids = b.findings.map((f) => f.id);
   assert.ok(!bids.some((x) => /^(sql\.maxmem|sql\.maxdop|sql\.shrink|srv\.power|srv\.defender)/.test(x)));
   assert.ok(b.score > a.score);
+  // Lock Pages in Memory советуется только когда max server memory уже ограничен
+  assert.ok(!ids.some((x) => x.startsWith('sql.lpim.')), 'без лимита памяти LPIM не советуем');
+  const lp = b.findings.find((f) => f.id.startsWith('sql.lpim.'));
+  assert.ok(lp && lp.severity === 'info' && !lp.fix, 'LPIM — совет без автоматического изменения');
+  assert.ok(b.params.some((p) => /модель памяти/.test(p.name)));
 });
 
 test('analyzeServer: пустой компьютер, PostgreSQL и недоступный RAS', () => {

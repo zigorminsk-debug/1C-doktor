@@ -2,7 +2,8 @@
 /**
  * Настройка Windows на максимальную производительность (v1.4):
  * SysMain/Prefetch, автонастройка TCP, обновление времени доступа NTFS, регулирование мощности (EcoQoS),
- * кэширование записи на диск, служба DNS-клиента, принудительный ASLR, целостность памяти (HVCI).
+ * кэширование записи на диск, служба DNS-клиента, принудительный ASLR, целостность памяти (HVCI),
+ * быстрый запуск Windows, энергосбережение сетевых адаптеров (v1.5).
  * Данные собирает collect.ps1 (секция tuning); исправления — fix.ps1.
  */
 
@@ -102,6 +103,37 @@ function analyzeTuning({ c, d, selBase, bases, add, param }) {
       fix: { action: 'dnscache_on', params: {}, admin: true, label: 'Включить DNS-клиент' } });
   }
 
+  // ---------------- быстрый запуск Windows (гибридное завершение работы)
+  if (!isServerOs && tn.fastStartup === true) {
+    const days = os.uptimeHours ? Math.round(os.uptimeHours / 24) : 0;
+    param('Система', 'Быстрый запуск Windows', 'включён');
+    found({ id: 'tune.fast_startup', category: 'system', severity: 'info', impact: days > 7 ? 'medium' : 'low',
+      title: 'Включён быстрый запуск Windows: «Завершение работы» не перезапускает систему',
+      details: 'При быстром запуске ядро Windows и драйверы не перезапускаются, а восстанавливаются из файла гибернации. Утечки памяти, «зависшие» драйверы сети и диска и ошибки обновлений сохраняются между включениями, а сетевые диски иногда не подключаются вовремя.'
+        + (days > 1 ? ` Система работает без настоящей перезагрузки ${days} дн.` : ''),
+      recommendation: 'Отключите быстрый запуск (Панель управления → Электропитание → Действия кнопок питания) — кнопкой ниже. Включение компьютера станет на несколько секунд дольше, зато каждый раз будет «чистым».',
+      fix: { action: 'fast_startup_off', params: {}, admin: true, label: 'Отключить быстрый запуск' } });
+  } else if (tn.fastStartup === false) param('Система', 'Быстрый запуск Windows', 'выключен');
+
+  // ---------------- энергосбережение сетевых адаптеров
+  const nicIssues = [];
+  for (const n of tn.nics || []) {
+    if (/wireless|802\.11|native 802/i.test(n.media || '') || /wi-?fi|wireless|wlan/i.test(n.desc || '')) continue;
+    const turnOff = n.allowTurnOff === 'Enabled';
+    const eee = (n.eee || []).filter((e) => /^\d+$/.test(e.value) && e.value !== '0');
+    param('Сеть', `Энергосбережение адаптера «${n.name}»`, [turnOff ? 'отключение для экономии энергии разрешено' : 'отключение запрещено', eee.length ? 'Energy Efficient Ethernet: ' + eee.map((e) => e.name || e.keyword).join(', ') : ''].filter(Boolean).join('; '));
+    if (turnOff || eee.length) nicIssues.push({ n, turnOff, eee });
+  }
+  if (nicIssues.length) {
+    found({ id: 'tune.nic_power', category: 'network', severity: remote ? 'warning' : 'info', impact: remote ? 'medium' : 'low',
+      title: `Включено энергосбережение сетевого адаптера (${nicIssues.map((x) => x.n.name).join(', ')})`,
+      details: nicIssues.map((x) => `«${x.n.name}» (${x.n.desc || 'адаптер'}): ` + [x.turnOff ? 'Windows может отключать адаптер для экономии энергии' : '', x.eee.length ? 'включено ' + x.eee.map((e) => e.name || e.keyword).join(', ') : ''].filter(Boolean).join(', ')).join('; ')
+        + '. Энергосберегающий Ethernet (EEE, Green Ethernet) усыпляет канал между пакетами, а отключение адаптера приводит к обрывам после простоя. Для 1С это задержки на каждом вызове сервера, «Соединение с сервером разорвано» и повреждения файловых баз в сетевой папке.',
+      recommendation: 'Запретите отключение адаптера и выключите Energy Efficient Ethernet / Green Ethernet (Диспетчер устройств → сетевой адаптер → «Управление электропитанием» и «Дополнительно») — кнопкой ниже. Сеть пропадёт на несколько секунд.',
+      fix: { action: 'nic_power', params: { adapters: nicIssues.map((x) => x.n.name) }, admin: true, label: 'Отключить энергосбережение', needs1CClosed: true,
+        confirm: 'Сетевой адаптер будет перезапущен — связь пропадёт на 5–10 секунд. Закройте 1С и сетевые документы перед продолжением.' } });
+  }
+
   // ---------------- принудительный ASLR для всей системы
   const sysEp = c.exploit && c.exploit.system;
   if (sysEp && String(sysEp.forceRelocate).toUpperCase() === 'ON') {
@@ -122,7 +154,7 @@ function analyzeTuning({ c, d, selBase, bases, add, param }) {
       recommendation: 'Отключать её ради скорости стоит только на компьютерах без доступа в интернет или по согласованию со службой безопасности: Безопасность Windows → Безопасность устройства → Изоляция ядра → Целостность памяти. Автоматически программа это не меняет.' });
   }
 
-  if (!issues) add({ id: 'tune.ok', category: 'system', severity: 'ok', title: 'Системные настройки производительности Windows в порядке', details: 'SysMain, автонастройка TCP, кэш записи, DNS-клиент и защита от эксплойтов настроены правильно.' });
+  if (!issues) add({ id: 'tune.ok', category: 'system', severity: 'ok', title: 'Системные настройки производительности Windows в порядке', details: 'SysMain, автонастройка TCP, кэш записи, DNS-клиент, энергосбережение сети и защита от эксплойтов настроены правильно.' });
 }
 
 module.exports = { analyzeTuning };
