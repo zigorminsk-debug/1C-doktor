@@ -36,7 +36,16 @@ jobs:
       - name: Capture
         run: |
           rm -rf docs/screenshots
-          DOKTOR_SCREENSHOTS=docs/screenshots xvfb-run -a -s "-screen 0 1600x1100x24" npx electron . --no-sandbox --force-device-scale-factor=1
+          set +e
+          DOKTOR_SCREENSHOTS=docs/screenshots ELECTRON_DISABLE_SANDBOX=1 timeout 600 \
+            xvfb-run -a -s "-screen 0 1600x1100x24" npx electron . --no-sandbox --disable-gpu --force-device-scale-factor=1 > capture.log 2>&1
+          code=$?
+          cat capture.log
+          if [ $code -ne 0 ]; then
+            msg=$(grep -v -i "dbus\|gles\|viz\|gpu" capture.log | tail -25 | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g')
+            echo "::error title=Capture failed ($code)::$msg"
+            exit 1
+          fi
           ls -la docs/screenshots
       - name: Commit
         run: |
