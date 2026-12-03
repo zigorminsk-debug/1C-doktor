@@ -10,6 +10,8 @@ const { LaunchTracker } = require('../core/tracker');
 const { summarize, compactSeries } = require('../core/measure');
 const { analyze } = require('../core/analyzer');
 const { summarizeTechlog } = require('../core/techlog');
+const { analyzeServer } = require('../core/server');
+const { makeExport } = require('../core/fleet');
 
 const ONEC = new Set(['1cv8', '1cv8c', '1cv8s']);
 
@@ -423,6 +425,54 @@ class Engine {
   }
 
   /**
+   * Проверка сервера 1С и СУБД (режим администратора): службы, rphost, srvinfo, кластер через RAS, MS SQL / PostgreSQL.
+   * @param {object} opts { host, port, user, pwd, dbms }
+   */
+  async checkServer(opts) {
+    const o = opts || {};
+    if (!this.backend.server) throw new Error('Проверка сервера недоступна');
+    if (!this.lastDiscover) { try { await this.discover(); } catch (e) { /* ignore */ } }
+    const d = this.lastDiscover || {};
+    const bins = [...new Set((d.installs || []).filter((i) => i.bin).sort((a, b) => cmpVersion(b.version, a.version)).map((i) => i.bin + '\\rac.exe'))];
+    const host = String(o.host || '').trim() || 'localhost';
+    const port = Number(o.port) || 1545;
+    const input = {
+      rac: { host, port, user: o.user ? String(o.user) : '', pwd: o.pwd ? String(o.pwd) : '', candidates: bins.slice(0, 6) },
+      dbms: o.dbms !== false,
+    };
+    const startedAt = Date.now();
+    const data = await this.backend.server(input);
+    const analysis = analyzeServer(data, { discover: d });
+    const result = {
+      id: 'server-last', mode: 'server', startedAt, finishedAt: Date.now(), appVersion: this.appVersion,
+      computer: data && data.computer, options: { host, port, user: input.rac.user, dbms: input.dbms },
+      data, analysis, fixes: [],
+    };
+    this.lastServer = result;
+    if (this.results) { try { this.results.save(result); } catch (e) { /* ignore */ } }
+    return result;
+  }
+
+  /** Пакет «этот компьютер» для сводного отчёта: последняя проверка/замер + проверка сервера */
+  exportBundle() {
+    let result = this.lastResult;
+    if (!result) {
+      const h = this.getHistory()[0];
+      if (h) result = this.getResult(h.id);
+    }
+    const server = this.getServerResult();
+    if (!result && !server) throw new Error('Сначала выполните проверку или замер запуска на этом компьютере');
+    return makeExport(result, server, this.appVersion);
+  }
+
+  getServerResult() {
+    if (this.lastServer) return this.lastServer;
+    if (!this.results) return null;
+    try { this.lastServer = this.results.load('server-last') || null; } catch (e) { this.lastServer = null; }
+    return this.lastServer;
+  }
+
+  /**
    * Плановая (еженедельная) проверка без запуска 1С: сравнение с прошлой проверкой той же базы.
    * @returns {{ result, prev, summary: { score, prevScore, newProblems: [{id,title,severity}], text } }}
    */
@@ -556,7 +606,7 @@ class Engine {
   }
 
   // ------------------------------------------------------------------ fixes
-  async applyFixes(items) {
+  async applyFixes(items, target) {
     const d = this.lastDiscover || {};
     const plain = items.filter((i) => !i.admin || d.isAdmin);
     const elevated = items.filter((i) => i.admin && !d.isAdmin);
@@ -576,7 +626,12 @@ class Engine {
       if (err && /1C_RUNNING/.test(err)) err = 'Закройте все окна 1С и повторите';
       return Object.assign({}, r, { error: err, label: (byId.get(r.id) || {}).label, at: Date.now() });
     });
-    if (this.lastResult) {
+    if (target === 'server') {
+      if (this.lastServer) {
+        this.lastServer.fixes = (this.lastServer.fixes || []).concat(out);
+        if (this.results) { try { this.results.save(this.lastServer); } catch (e) { /* ignore */ } }
+      }
+    } else if (this.lastResult) {
       this.lastResult.fixes = (this.lastResult.fixes || []).concat(out);
       this.updateHistoryFixes(this.lastResult);
     }
@@ -683,6 +738,16 @@ function racFor(d, base) {
   const inst = (d.installs || []).find((i) => i.server) || (d.installs || [])[0];
   if (!host || !inst || !inst.bin) return null;
   return { exe: inst.bin + '\\rac.exe', host };
+}
+
+function cmpVersion(a, b) {
+  const pa = String(a || '').split('.').map(Number);
+  const pb = String(b || '').split('.').map(Number);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const x = pa[i] || 0, y = pb[i] || 0;
+    if (x !== y) return x - y;
+  }
+  return 0;
 }
 
 function delay(ms) { return new Promise((r) => setTimeout(r, ms)); }

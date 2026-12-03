@@ -172,6 +172,33 @@ function Action-DefenderExclusions($p) {
     return @{ message = "paths=$($paths.Count) processes=$($procs.Count)" }
 }
 
+# MS SQL Server settings: only a fixed whitelist of operations (sp_configure / ALTER DATABASE SET option)
+function Action-MssqlConfig($p) {
+    $inst = [string]$p.instance
+    if ($inst -notmatch '^[\w\.\\\-]+$') { throw "Bad instance name" }
+    $sql = $null
+    if ([string]$p.op -eq 'sp_configure') {
+        $allowed = @('max server memory (MB)', 'max degree of parallelism', 'cost threshold for parallelism', 'optimize for ad hoc workloads')
+        $name = [string]$p.name
+        if ($allowed -notcontains $name) { throw "Option not allowed: $name" }
+        $val = [int64]$p.value
+        $sql = "EXEC sp_configure 'show advanced options', 1; RECONFIGURE; EXEC sp_configure '$name', $val; RECONFIGURE;"
+    } elseif ([string]$p.op -eq 'db_option') {
+        $opt = [string]$p.option
+        if (@('AUTO_SHRINK', 'AUTO_CLOSE') -notcontains $opt) { throw "Option not allowed: $opt" }
+        if ([string]$p.value -ne 'OFF') { throw "Value not allowed" }
+        $db = ([string]$p.db).Replace(']', ']]')
+        $sql = "ALTER DATABASE [$db] SET $opt OFF;"
+    } else { throw "Unknown op" }
+    $cn = New-Object System.Data.SqlClient.SqlConnection("Server=$inst;Integrated Security=SSPI;Connect Timeout=8;Application Name=1C-Doktor")
+    try {
+        $cn.Open()
+        $cmd = $cn.CreateCommand(); $cmd.CommandText = $sql; $cmd.CommandTimeout = 60
+        [void]$cmd.ExecuteNonQuery()
+    } finally { $cn.Close() }
+    return @{ message = "$($p.op) ok" }
+}
+
 function Action-DisableTechLog($p) {
     $done = @()
     foreach ($f in @($p.files)) {
@@ -237,6 +264,7 @@ foreach ($item in @($inp.items)) {
             'techlog_on'          { $res = Action-TechLogOn $item.params }
             'techlog_off'         { $res = Action-TechLogOff $item.params }
             'not_indexed'         { $res = Action-NotIndexed $item.params }
+            'mssql_config'        { $res = Action-MssqlConfig $item.params }
             default               { throw "Unknown action: $($item.action)" }
         }
         $r.ok = $true

@@ -14,6 +14,8 @@ const { buildReport } = require('../src/core/report');
 const pkg = require('../package.json');
 const { Watcher, seedDemoWatch } = require('../src/main/watcher');
 const { buildWatchReport } = require('../src/core/watch-report');
+const { buildServerReport } = require('../src/core/server-report');
+const { summarizeFleet, buildFleetReport } = require('../src/core/fleet');
 
 const PORT = Number(process.argv[2] || process.env.PORT || 8080);
 const ROOT = path.join(__dirname, '..', 'src', 'renderer');
@@ -56,6 +58,18 @@ const methods = {
   history: () => engine.getHistory(),
   clearHistory: () => engine.clearHistory(),
   getResult: (id) => engine.getResult(id),
+  serverCheck: (o) => engine.checkServer(o || {}),
+  serverLast: () => engine.getServerResult(),
+  serverFix: (items) => engine.applyFixes(items || [], 'server'),
+  fleetSelf: () => engine.exportBundle(),
+  fleetSummarize: (files) => summarizeFleet(files || []),
+  fleetDemo: async () => {
+    let r = engine.lastResult;
+    if (!r) r = await engine.checkOnly({});
+    const srvRes = engine.getServerResult() || await engine.checkServer({});
+    return require('../src/main/demo-server').demoFleet(r, srvRes);
+  },
+  fleetReportHtml: (summary) => buildFleetReport(summary, pkg.version),
 };
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
@@ -73,6 +87,13 @@ const server = http.createServer((req, res) => {
   if (url.pathname.startsWith('/api/watch-report/')) {
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
     res.end(buildWatchReport(watcher.report(Number(url.pathname.slice(18)) || 1), pkg.version));
+    return;
+  }
+  if (url.pathname === '/api/server-report') {
+    const r = engine.getServerResult();
+    if (!r) { res.writeHead(404); res.end('not found'); return; }
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(buildServerReport(r, pkg.version));
     return;
   }
   if (url.pathname.startsWith('/api/report/')) {

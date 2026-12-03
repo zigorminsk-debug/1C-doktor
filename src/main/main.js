@@ -6,6 +6,8 @@ const { Engine } = require('./engine');
 const { createStore, createResultStore } = require('./store');
 const { buildReport } = require('../core/report');
 const { buildWatchReport } = require('../core/watch-report');
+const { buildServerReport } = require('../core/server-report');
+const { summarizeFleet, buildFleetReport } = require('../core/fleet');
 const { Watcher, seedDemoWatch } = require('./watcher');
 const schedule = require('./schedule');
 
@@ -231,6 +233,12 @@ function createWindow() {
   });
 }
 
+function stamp() {
+  const d = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}`;
+}
+
 function handle(channel, fn) {
   ipcMain.handle(channel, async (_e, ...args) => {
     try {
@@ -285,6 +293,55 @@ function registerIpc() {
   handle('watch:autostart', (on) => setAutostart(on));
   handle('watch:weekly', (cfg) => setWeekly(cfg));
   handle('watch:weeklyNow', async () => { const r = await engine.scheduledCheck({ baseKey: settings.watch.baseKey || undefined }); settings.lastWeekly = { at: Date.now(), score: r.summary.score, resultId: r.summary.resultId, text: r.summary.text }; saveSettings(); return r.summary; });
+  handle('server:check', (opts) => engine.checkServer(opts || {}));
+  handle('server:last', () => engine.getServerResult());
+  handle('server:fix', (items) => engine.applyFixes(items || [], 'server'));
+  handle('server:export', async () => {
+    const result = engine.getServerResult();
+    if (!result) throw new Error('Сначала выполните проверку сервера');
+    const r = await dialog.showSaveDialog(win, {
+      title: 'Сохранить отчёт по серверу',
+      defaultPath: path.join(app.getPath('documents'), `1C-Doktor-server-${result.computer || 'srv'}-${stamp()}.html`),
+      filters: [{ name: 'HTML-отчёт', extensions: ['html'] }, { name: 'JSON (для сводного отчёта)', extensions: ['json'] }],
+    });
+    if (r.canceled || !r.filePath) return null;
+    if (/\.json$/i.test(r.filePath)) fs.writeFileSync(r.filePath, JSON.stringify(result, null, 1), 'utf8');
+    else fs.writeFileSync(r.filePath, buildServerReport(result, app.getVersion()), 'utf8');
+    shell.showItemInFolder(r.filePath);
+    return r.filePath;
+  });
+  handle('fleet:self', () => engine.exportBundle());
+  handle('fleet:saveSelf', async () => {
+    const bundle = engine.exportBundle();
+    const r = await dialog.showSaveDialog(win, {
+      title: 'Сохранить данные этого компьютера для сводного отчёта',
+      defaultPath: path.join(app.getPath('documents'), `1C-Doktor-${bundle.computer || 'pc'}-${stamp()}.json`),
+      filters: [{ name: 'Данные 1С-Доктор (JSON)', extensions: ['json'] }],
+    });
+    if (r.canceled || !r.filePath) return null;
+    fs.writeFileSync(r.filePath, JSON.stringify(bundle), 'utf8');
+    shell.showItemInFolder(r.filePath);
+    return r.filePath;
+  });
+  handle('fleet:demo', async () => {
+    if (!demo) throw new Error('Только в демо-режиме');
+    const r = engine.lastResult || await engine.checkOnly({});
+    const srvRes = engine.getServerResult() || await engine.checkServer({});
+    return require('./demo-server').demoFleet(r, srvRes);
+  });
+  handle('fleet:summarize', (files) => summarizeFleet(files || []));
+  handle('fleet:export', async (summary) => {
+    if (!summary) throw new Error('Нет данных');
+    const r = await dialog.showSaveDialog(win, {
+      title: 'Сохранить сводный отчёт',
+      defaultPath: path.join(app.getPath('documents'), `1C-Doktor-svod-${stamp()}.html`),
+      filters: [{ name: 'HTML-отчёт', extensions: ['html'] }],
+    });
+    if (r.canceled || !r.filePath) return null;
+    fs.writeFileSync(r.filePath, buildFleetReport(summary, app.getVersion()), 'utf8');
+    shell.showItemInFolder(r.filePath);
+    return r.filePath;
+  });
   handle('watch:export', async (days) => {
     const rep = watcher.report(days);
     const d = new Date();

@@ -23,6 +23,8 @@
         <button class="nav-item" data-view="watch"><span class="ico">◉</span>Наблюдение</button>
         <button class="nav-item" data-view="results"><span class="ico">✚</span>Результаты</button>
         <button class="nav-item" data-view="history"><span class="ico">◷</span>История</button>
+        <button class="nav-item" data-view="server"><span class="ico">▦</span>Сервер 1С</button>
+        <button class="nav-item" data-view="fleet"><span class="ico">⊞</span>Сводный отчёт</button>
         <button class="nav-item" data-view="about"><span class="ico">ⓘ</span>О программе</button>
       </nav>
       <div class="sidebar-foot">
@@ -344,6 +346,138 @@
             <tbody></tbody>
           </table>
           <div id="historyEmpty" class="muted hidden" style="padding:16px">История пуста.</div>
+        </div>
+      </section>
+
+      <!-- ===================== SERVER ===================== -->
+      <section class="view" id="view-server">
+        <div class="card">
+          <div class="card-title">Проверка сервера 1С и СУБД</div>
+          <p class="muted small srv-intro">Запустите 1С-Доктор на сервере 1С или СУБД: будут проверены службы, рабочие процессы rphost, каталог srvinfo,
+            параметры кластера (через сервер администрирования RAS), сеансы и блокировки, а также настройки MS SQL Server или PostgreSQL.
+            С обычного компьютера можно указать адрес RAS удалённого сервера — тогда проверяются кластер, процессы и сеансы.</p>
+          <div class="srv-form">
+            <label class="field"><span>Сервер администрирования (RAS)</span><input id="srvHost" type="text" placeholder="localhost"></label>
+            <label class="field"><span>Порт RAS</span><input id="srvPort" type="number" value="1545" min="1" max="65535"></label>
+            <label class="field"><span>Администратор кластера</span><input id="srvUser" type="text" placeholder="если задан" autocomplete="off"></label>
+            <label class="field"><span>Пароль</span><input id="srvPwd" type="password" autocomplete="new-password"></label>
+          </div>
+          <div class="srv-actions">
+            <label class="check"><input type="checkbox" id="srvDbms" checked><span>Проверить СУБД на этом компьютере (MS SQL Server, PostgreSQL)</span></label>
+            <button class="btn primary" id="srvRun">Проверить сервер</button>
+          </div>
+        </div>
+
+        <div id="srvBody" class="hidden">
+          <div class="res-head">
+            <div class="score-card card">
+              <svg viewBox="0 0 120 120" class="ring">
+                <circle cx="60" cy="60" r="52" class="ring-bg"/>
+                <circle cx="60" cy="60" r="52" class="ring-fg" id="srvScoreRing"/>
+              </svg>
+              <div class="score-txt"><b id="srvScoreVal">0</b><span id="srvGradeVal"></span></div>
+            </div>
+            <div class="kpis">
+              <div class="kpi card"><span>Рабочих процессов</span><b id="skProc">—</b><i class="small muted" id="skProcSub"></i></div>
+              <div class="kpi card"><span>Сеансов</span><b id="skSess">—</b><i class="small muted" id="skSessSub"></i></div>
+              <div class="kpi card"><span>Память: 1С / СУБД</span><b id="skMem">—</b><i class="small muted" id="skMemSub"></i></div>
+              <div class="kpi card"><span>Найдено проблем</span><b id="skProblems">—</b><i class="small muted" id="skProblemsSub"></i></div>
+            </div>
+          </div>
+
+          <div class="card" id="srvProcCard">
+            <div class="card-title">Рабочие процессы кластера <span class="muted small" id="srvRoles"></span></div>
+            <table class="tbl" id="srvProcTable">
+              <thead><tr><th>PID</th><th>Кластер</th><th class="num">Память</th><th class="num">Соединений</th><th class="num">Доступная произв.</th><th class="num">Вызов, с</th><th class="num">СУБД, с</th><th class="num">Блокировки, с</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+
+          <div class="card hidden" id="srvDbCard">
+            <div class="card-title">Базы данных СУБД</div>
+            <table class="tbl" id="srvDbTable">
+              <thead><tr><th>СУБД</th><th>База</th><th class="num">Данные</th><th class="num">Журнал</th><th>Модель</th><th class="num">Полная копия</th><th>Диск</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+
+          <div class="action-bar card">
+            <div>
+              <div class="card-title" style="margin:0">Рекомендации по серверу</div>
+              <div class="muted small" id="srvFixSummary"></div>
+            </div>
+            <div class="row">
+              <button class="btn primary" id="srvApplyAll">⚡ Применить рекомендуемые</button>
+              <button class="btn ghost" id="srvExport">⇩ Сохранить отчёт</button>
+            </div>
+          </div>
+          <div id="srvFindings"></div>
+          <details class="card params">
+            <summary class="card-title">Собранные параметры</summary>
+            <div id="srvParams" class="params-grid"></div>
+          </details>
+        </div>
+      </section>
+
+      <!-- ===================== FLEET ===================== -->
+      <section class="view" id="view-fleet">
+        <div class="card">
+          <div class="card-title">Сводный отчёт по нескольким компьютерам</div>
+          <ol class="muted small fleet-steps">
+            <li>На каждом компьютере выполните проверку или замер запуска (и проверку сервера на сервере 1С).</li>
+            <li>Нажмите «Сохранить данные этого компьютера» — получится файл <code>1C-Doktor-&lt;имя ПК&gt;-….json</code>.</li>
+            <li>Соберите файлы на одном компьютере и добавьте их сюда — программа сравнит компьютеры и покажет общие проблемы.</li>
+          </ol>
+          <div class="row fleet-actions">
+            <button class="btn ghost" id="fleetSaveSelf">⇩ Сохранить данные этого компьютера</button>
+            <button class="btn ghost" id="fleetAddSelf">＋ Добавить этот компьютер</button>
+            <label class="btn primary file-btn">＋ Добавить файлы…<input type="file" id="fleetFiles" accept=".json,application/json" multiple></label>
+            <button class="btn ghost hidden" id="fleetDemo">Пример (демо)</button>
+            <button class="btn ghost" id="fleetClear">Очистить</button>
+            <button class="btn ghost" id="fleetExport" disabled>⇩ Сохранить сводный отчёт</button>
+          </div>
+          <div class="muted small" id="fleetLoaded"></div>
+        </div>
+
+        <div id="fleetEmpty" class="empty">
+          <div class="empty-ico">⊞</div>
+          <h2>Файлы не добавлены</h2>
+          <p class="muted">Добавьте выгрузки 1С-Доктора с нескольких компьютеров.</p>
+        </div>
+
+        <div id="fleetBody" class="hidden">
+          <div class="metrics fleet-kpis">
+            <div class="metric"><span>Компьютеров</span><b id="fkPcs">—</b><i class="muted small" id="fkPcsSub">&nbsp;</i></div>
+            <div class="metric"><span>Средняя оценка</span><b id="fkScore">—</b><i class="muted small" id="fkScoreSub">&nbsp;</i></div>
+            <div class="metric"><span>Запуск 1С, медиана</span><b id="fkLaunch">—</b><i class="muted small" id="fkLaunchSub">&nbsp;</i></div>
+            <div class="metric"><span>Проблем всего</span><b id="fkProblems">—</b><i class="muted small">критичных и предупреждений</i></div>
+            <div class="metric"><span>Версии платформы</span><b id="fkPlat">—</b><i class="muted small" id="fkPlatSub">&nbsp;</i></div>
+          </div>
+          <div class="card" id="fleetInsightsCard">
+            <div class="card-title">Главное</div>
+            <div id="fleetInsights"></div>
+          </div>
+          <div class="card">
+            <div class="card-title">Компьютеры</div>
+            <table class="tbl" id="fleetTable">
+              <thead><tr><th>Компьютер</th><th class="num">Оценка</th><th class="num">Запуск</th><th>База / платформа</th><th>Железо</th><th class="num">Проблем</th><th>Дата</th><th></th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+          <div class="card hidden" id="fleetServersCard">
+            <div class="card-title">Серверы</div>
+            <table class="tbl" id="fleetServers">
+              <thead><tr><th>Сервер</th><th class="num">Оценка</th><th>Роли</th><th class="num">Процессов</th><th class="num">Сеансов</th><th class="num">Баз</th><th class="num">Проблем</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+          <div class="card">
+            <div class="card-title">Проблемы по частоте</div>
+            <table class="tbl" id="fleetCommon">
+              <thead><tr><th>Проблема</th><th>Раздел</th><th class="num">ПК</th><th>Где встречается</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
         </div>
       </section>
 

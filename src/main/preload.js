@@ -30,6 +30,15 @@ contextBridge.exposeInMainWorld('doctor', {
   watchWeekly: (cfg) => call('watch:weekly', cfg),
   watchWeeklyNow: () => call('watch:weeklyNow'),
   watchExport: (days) => call('watch:export', days),
+  serverCheck: (opts) => call('server:check', opts),
+  serverLast: () => call('server:last'),
+  serverFix: (items) => call('server:fix', items),
+  serverExport: () => call('server:export'),
+  fleetSelf: () => call('fleet:self'),
+  fleetSaveSelf: () => call('fleet:saveSelf'),
+  fleetDemo: () => call('fleet:demo'),
+  fleetSummarize: (files) => call('fleet:summarize', files),
+  fleetExport: (summary) => call('fleet:export', summary),
   onAppEvent: (cb) => {
     const chans = ['watch:status', 'nav', 'open-result'];
     const fns = chans.map((ch) => { const fn = (_e, payload) => cb(ch, payload); ipcRenderer.on(ch, fn); return [ch, fn]; });

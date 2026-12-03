@@ -79,6 +79,7 @@
     $$('.view').forEach((v) => v.classList.toggle('active', v.id === 'view-' + name));
     if (name === 'history') loadHistory();
     if (name === 'watch') loadWatch();
+    if (name === 'server') loadServer();
     if (name === 'monitor' && liveChart) liveChart.draw();
     if (name === 'results' && resChart) resChart.draw();
   }
@@ -511,14 +512,15 @@
       : `Автоматических исправлений нет. Требуют ручных действий: ${manual}.`;
   }
 
-  function findingHtml(f) {
-    const st = state.fixState[f.id];
+  function findingHtml(f, fixStates, attr) {
+    const st = (fixStates || state.fixState)[f.id];
+    const fixAttr = attr || 'fix';
     let fix = '';
     if (f.fix && f.severity !== 'ok') {
       if (st && st.status === 'ok') fix = '<div class="f-fix"><span class="state ok">✓ Исправлено</span></div>';
       else if (st && st.status === 'running') fix = '<div class="f-fix"><span class="spinner"></span></div>';
       else {
-        fix = `<div class="f-fix"><button class="btn primary fix" data-fix="${esc(f.id)}">${esc(f.fix.label || 'Исправить')}</button>` +
+        fix = `<div class="f-fix"><button class="btn primary fix" data-${fixAttr}="${esc(f.id)}">${esc(f.fix.label || 'Исправить')}</button>` +
           (f.fix.admin && !(state.discover && state.discover.isAdmin) ? '<span class="shield">🛡 нужны права администратора</span>' : '') +
           (st && st.status === 'err' ? `<span class="state err">${esc(st.message)}</span>` : '') + '</div>';
       }
@@ -787,6 +789,260 @@
     }
   }
 
+  // ------------------------------------------------------------ server
+  const srv = { result: null, fixState: {}, loaded: false, running: false };
+  const scoreColor = (v) => (v >= 85 ? '#34c27a' : v >= 70 ? '#9bd34b' : v >= 50 ? '#f5a524' : '#ef4f56');
+
+  async function loadServer() {
+    if (srv.loaded || srv.running) return;
+    srv.loaded = true;
+    try { const r = await api.serverLast(); if (r && !srv.result) renderServer(r); } catch (e) { /* ignore */ }
+  }
+
+  function renderServer(r) {
+    srv.result = r;
+    srv.fixState = {};
+    for (const f of r.fixes || []) srv.fixState[f.id] = f.ok ? { status: 'ok' } : { status: 'err', message: f.error };
+    const a = r.analysis;
+    const sm = a.summary || {};
+    $('#srvBody').classList.remove('hidden');
+    const circ = 326.7;
+    $('#srvScoreRing').style.strokeDashoffset = String(circ - (circ * a.score) / 100);
+    $('#srvScoreRing').style.stroke = scoreColor(a.score);
+    $('#srvScoreVal').textContent = a.score;
+    $('#srvGradeVal').textContent = a.grade;
+    if (r.options) {
+      if (r.options.host && r.options.host !== 'localhost') $('#srvHost').value = r.options.host;
+      if (r.options.port) $('#srvPort').value = r.options.port;
+      if (r.options.user) $('#srvUser').value = r.options.user;
+      $('#srvDbms').checked = r.options.dbms !== false;
+    }
+    const procs = sm.processes || [];
+    const mem = sm.memory || {};
+    $('#skProc').textContent = procs.length || (mem.rphostBytes ? '—' : '0');
+    $('#skProcSub').textContent = procs.length ? `минимальная доступная произв.: ${Math.min(...procs.map((p) => (p.perf === null ? 9999 : p.perf))).toString().replace('9999', '—')}` : (sm.agents || []).length ? 'кластер не прочитан (RAS)' : 'сервер 1С не найден';
+    const ss = sm.sessions;
+    $('#skSess').textContent = ss ? ss.total : '—';
+    $('#skSessSub').textContent = ss ? `пользователей ${ss.users}, фоновых ${ss.background}${ss.blockedDbms + ss.blockedLs ? `, ждут блокировок ${ss.blockedDbms + ss.blockedLs}` : ''}` : '';
+    $('#skMem').textContent = `${fmtBytes(mem.rphostBytes || 0)} / ${fmtBytes(mem.sqlBytes || 0)}`;
+    $('#skMemSub').textContent = mem.totalMB ? `ОЗУ ${fmtBytes(mem.totalMB * 1048576)}, свободно ${fmtBytes((mem.freeMB || 0) * 1048576)}` : '';
+    $('#skProblems').textContent = `${a.counts.critical + a.counts.warning}`;
+    $('#skProblemsSub').textContent = `критичных: ${a.counts.critical}, предупреждений: ${a.counts.warning}, советов: ${a.counts.info}`;
+    $('#srvRoles').textContent = `· ${sm.computer || ''} · ${(sm.roles || []).join(', ') || 'серверных ролей не найдено'} · ${fmtDate(r.finishedAt)}`;
+    const f3 = (v) => (v === null || v === undefined ? '—' : Number(v).toFixed(3));
+    $('#srvProcCard').classList.toggle('hidden', !procs.length);
+    $('#srvProcTable tbody').innerHTML = procs.map((p) => `<tr><td>${esc(p.pid)}${p.excessSec ? ' <span class="state err">превышение памяти</span>' : ''}</td><td>${esc(p.cluster)}</td>
+      <td class="num">${esc(fmtBytes(p.memoryBytes))}</td><td class="num">${esc(p.connections)}</td><td class="num${p.perf !== null && p.perf < 60 ? ' bad' : ''}">${esc(p.perf === null ? '—' : p.perf)}</td>
+      <td class="num">${f3(p.callMs)}</td><td class="num">${f3(p.dbMs)}</td><td class="num">${f3(p.lockMs)}</td></tr>`).join('');
+    const dbs = sm.databases || [];
+    $('#srvDbCard').classList.toggle('hidden', !dbs.length);
+    $('#srvDbTable tbody').innerHTML = dbs.map((d) => `<tr><td>${esc(d.dbms)} <span class="muted">${esc(d.instance)}</span></td><td>${esc(d.name)}</td>
+      <td class="num">${d.dataMB !== null && d.dataMB !== undefined ? esc(fmtBytes(d.dataMB * 1048576)) : '—'}</td>
+      <td class="num${d.logMB && d.dataMB && d.logMB > d.dataMB ? ' bad' : ''}">${d.logMB !== null && d.logMB !== undefined ? esc(fmtBytes(d.logMB * 1048576)) : '—'}</td>
+      <td>${esc(d.recovery || '')}</td>
+      <td class="num${d.dbms === 'MS SQL' && (d.lastFullDays === null || d.lastFullDays > 7) ? ' bad' : ''}">${d.lastFullDays === null || d.lastFullDays === undefined ? (d.dbms === 'MS SQL' ? 'нет' : '—') : esc(d.lastFullDays === 0 ? 'сегодня' : d.lastFullDays + ' дн. назад')}</td>
+      <td>${esc(d.drive || '')}${d.logDrive && d.logDrive !== d.drive ? `<span class="sub">журнал: ${esc(d.logDrive)}</span>` : ''}</td></tr>`).join('');
+    const groups = {};
+    for (const p of a.params || []) (groups[p.group] = groups[p.group] || []).push(p);
+    $('#srvParams').innerHTML = Object.keys(groups).map((g) => `<div class="pgroup"><h4>${esc(g)}</h4><table>${groups[g].map((p) => `<tr><td>${esc(p.name)}</td><td>${esc(p.value)}</td></tr>`).join('')}</table></div>`).join('');
+    renderServerFindings();
+  }
+
+  function srvBulk() {
+    if (!srv.result) return [];
+    return srv.result.analysis.findings.filter((f) => f.fix && f.severity !== 'ok' && !f.fix.confirm && !(srv.fixState[f.id] && srv.fixState[f.id].status === 'ok'));
+  }
+
+  function renderServerFindings() {
+    const a = srv.result.analysis;
+    let html = '';
+    const groups = {};
+    for (const f of a.findings) (groups[f.category] = groups[f.category] || []).push(f);
+    for (const cat of Object.keys(a.categories)) {
+      if (!groups[cat]) continue;
+      html += `<div class="cat-title">${esc(a.categories[cat])}</div>` + groups[cat].map((f) => findingHtml(f, srv.fixState, 'sfix')).join('');
+    }
+    $('#srvFindings').innerHTML = html || '<div class="card muted">Проблем не обнаружено 🎉</div>';
+    $$('#srvFindings [data-sfix]').forEach((b) => b.addEventListener('click', () => srvApplyOne(b.dataset.sfix)));
+    const fixable = a.findings.filter((f) => f.fix && f.severity !== 'ok');
+    const bulk = srvBulk();
+    const manual = a.findings.filter((f) => !f.fix && (f.severity === 'critical' || f.severity === 'warning')).length;
+    $('#srvApplyAll').disabled = !bulk.length || srv.running;
+    $('#srvApplyAll').textContent = bulk.length ? `⚡ Применить рекомендуемые (${bulk.length})` : '⚡ Применить рекомендуемые';
+    $('#srvFixSummary').textContent = fixable.length ? `Можно применить автоматически: ${fixable.length}. Требуют ручных действий: ${manual}.` : `Автоматических исправлений нет. Требуют ручных действий: ${manual}.`;
+  }
+
+  async function srvRunFixes(list) {
+    if (!list.length) return;
+    for (const f of list) srv.fixState[f.id] = { status: 'running' };
+    renderServerFindings();
+    try {
+      const res = await api.serverFix(list.map((f) => ({ id: f.id, action: f.fix.action, params: f.fix.params, admin: !!f.fix.admin, label: f.fix.label })));
+      let ok = 0, bad = 0;
+      for (const x of res) {
+        srv.fixState[x.id] = x.ok ? { status: 'ok' } : { status: 'err', message: x.error || 'ошибка' };
+        if (x.ok) ok++; else bad++;
+      }
+      toast(bad ? `Выполнено: ${ok}, с ошибками: ${bad}` : `Выполнено: ${ok}. Повторите проверку, чтобы увидеть результат.`, bad ? 'warn' : 'ok', 7000);
+    } catch (e) {
+      for (const f of list) srv.fixState[f.id] = { status: 'err', message: e.message };
+      toast(e.message, 'err');
+    }
+    renderServerFindings();
+  }
+
+  async function srvApplyOne(id) {
+    const f = srv.result.analysis.findings.find((x) => x.id === id);
+    if (!f || !f.fix) return;
+    if (f.fix.confirm && !(await modal('Подтверждение', `<p>${esc(f.fix.confirm)}</p>`, 'Применить', 'Отмена'))) return;
+    await srvRunFixes([f]);
+  }
+
+  $('#srvApplyAll').addEventListener('click', async () => {
+    const list = srvBulk();
+    if (!list.length) return;
+    const isAdmin = state.discover && state.discover.isAdmin;
+    const html = `<p>Будут выполнены следующие действия:</p><ul>${list.map((f) => `<li>${esc(f.fix.label)} — <span class="muted">${esc(f.title)}</span>${f.fix.admin && !isAdmin ? ' 🛡' : ''}</li>`).join('')}</ul>` +
+      (list.some((f) => f.fix.action === 'mssql_config') ? '<p class="muted">Настройки SQL Server меняются от имени текущего пользователя Windows — нужны права sysadmin.</p>' : '');
+    if (await modal('Применить исправления на сервере', html, 'Применить', 'Отмена')) await srvRunFixes(list);
+  });
+
+  $('#srvRun').addEventListener('click', async () => {
+    if (srv.running) return;
+    srv.running = true;
+    const btn = $('#srvRun');
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner"></span> Проверка сервера…';
+    try {
+      const r = await api.serverCheck({ host: $('#srvHost').value.trim(), port: Number($('#srvPort').value) || 1545, user: $('#srvUser').value.trim(), pwd: $('#srvPwd').value, dbms: $('#srvDbms').checked });
+      renderServer(r);
+      toast(`Проверка сервера завершена: оценка ${r.analysis.score}`, 'ok');
+    } catch (e) {
+      toast(e.message, 'err', 8000);
+    } finally {
+      srv.running = false;
+      btn.disabled = false;
+      btn.textContent = 'Проверить сервер';
+      if (srv.result) renderServerFindings();
+    }
+  });
+
+  $('#srvExport').addEventListener('click', async () => {
+    try { const p = await api.serverExport(); if (p) toast('Отчёт сохранён: ' + p, 'ok', 7000); } catch (e) { toast(e.message, 'err'); }
+  });
+
+  // ------------------------------------------------------------ fleet (сводный отчёт)
+  const fleet = { files: [], names: [], summary: null };
+
+  async function fleetRefresh() {
+    $('#fleetLoaded').textContent = fleet.names.length ? `Добавлено файлов: ${fleet.names.length} — ${fleet.names.join(', ')}` : '';
+    $('#fleetExport').disabled = !fleet.files.length;
+    if (!fleet.files.length) {
+      fleet.summary = null;
+      $('#fleetBody').classList.add('hidden');
+      $('#fleetEmpty').classList.remove('hidden');
+      return;
+    }
+    try {
+      fleet.summary = await api.fleetSummarize(fleet.files);
+      renderFleet(fleet.summary);
+    } catch (e) { toast(e.message, 'err'); }
+  }
+
+  function renderFleet(sum) {
+    const st = sum.stats;
+    $('#fleetEmpty').classList.add('hidden');
+    $('#fleetBody').classList.remove('hidden');
+    $('#fkPcs').textContent = st.computers;
+    $('#fkPcsSub').textContent = st.servers ? `и серверов: ${st.servers}` : sum.skipped ? `не распознано файлов: ${sum.skipped}` : '\u00a0';
+    $('#fkScore').textContent = st.avgScore === null ? '—' : st.avgScore;
+    $('#fkScoreSub').textContent = st.minScore === null ? '\u00a0' : `минимальная ${st.minScore}`;
+    $('#fkLaunch').textContent = st.medianLaunchMs ? fmtMs(st.medianLaunchMs) : '—';
+    $('#fkLaunchSub').textContent = st.maxLaunchMs ? `максимум ${fmtMs(st.maxLaunchMs)}` : 'замеров нет';
+    $('#fkProblems').textContent = st.problems;
+    $('#fkPlat').textContent = st.platforms.length || '—';
+    $('#fkPlatSub').textContent = st.platforms.join(', ') || '\u00a0';
+    $('#fleetInsightsCard').classList.toggle('hidden', !sum.insights.length);
+    $('#fleetInsights').innerHTML = sum.insights.map((i) => `<div class="ins ${esc(i.severity)}">${esc(i.text)}</div>`).join('');
+    $('#fleetTable tbody').innerHTML = sum.clients.map((r) => `<tr>
+      <td><b>${esc(r.computer)}</b><span class="sub">${esc(r.os)}</span></td>
+      <td class="num"><span class="pill" style="background:${scoreColor(r.score)}">${esc(r.score)}</span></td>
+      <td class="num">${r.cleanMs ? esc(fmtMs(r.cleanMs)) : '<span class="muted">без запуска</span>'}</td>
+      <td>${esc(r.base || '—')}<span class="sub">${esc(r.platform)} ${r.client === 'thick' ? 'толстый' : r.client ? 'тонкий' : ''}</span></td>
+      <td>${esc(r.cpu)}<span class="sub">${r.ramMB ? esc(fmtBytes(r.ramMB * 1048576)) + ' ОЗУ · ' : ''}диск ${esc(r.sysDisk || '—')}${r.virtual ? ' · ВМ' : ''}</span></td>
+      <td class="num">${esc((r.counts.critical || 0) + (r.counts.warning || 0))}</td>
+      <td>${esc(fmtDate(r.date))}</td>
+      <td><button class="x-btn" data-rm="${esc(r.computer)}" title="Убрать из отчёта">✕</button></td></tr>`).join('');
+    $$('#fleetTable [data-rm]').forEach((b) => b.addEventListener('click', () => fleetRemove(b.dataset.rm)));
+    $('#fleetServersCard').classList.toggle('hidden', !sum.servers.length);
+    $('#fleetServers tbody').innerHTML = sum.servers.map((s) => `<tr><td><b>${esc(s.computer)}</b><span class="sub">${s.problems.slice(0, 3).map((p) => esc(p.title)).join('; ')}</span></td>
+      <td class="num"><span class="pill" style="background:${scoreColor(s.score)}">${esc(s.score)}</span></td><td>${esc(s.roles.join(', '))}</td>
+      <td class="num">${esc(s.processes)}</td><td class="num">${esc(s.sessions === null ? '—' : s.sessions)}</td><td class="num">${esc(s.databases)}</td>
+      <td class="num">${esc((s.counts.critical || 0) + (s.counts.warning || 0))}</td></tr>`).join('');
+    $('#fleetCommon tbody').innerHTML = sum.commonProblems.slice(0, 40).map((p) => `<tr><td><span class="dot-sev ${esc(p.severity)}"></span>${esc(p.title)}</td>
+      <td class="muted">${esc(p.category)}</td><td class="num">${esc(p.computers.length)}</td><td class="muted">${esc(p.computers.join(', '))}</td></tr>`).join('') ||
+      '<tr><td colspan="4" class="muted">Проблем не найдено</td></tr>';
+  }
+
+  function fleetComputerOf(obj) {
+    if (!obj) return '';
+    if (obj.kind === '1c-doktor-export') return obj.computer || '';
+    if (obj.mode === 'server') return obj.computer || (obj.analysis && obj.analysis.summary && obj.analysis.summary.computer) || '';
+    return (obj.discover && obj.discover.computer) || '';
+  }
+
+  function fleetRemove(computer) {
+    const keep = fleet.files.map((f, i) => [f, fleet.names[i]]).filter(([f]) => fleetComputerOf(f) !== computer);
+    fleet.files = keep.map((x) => x[0]);
+    fleet.names = keep.map((x) => x[1]);
+    fleetRefresh();
+  }
+
+  function fleetAdd(obj, name) {
+    const comp = fleetComputerOf(obj);
+    // повторная загрузка того же компьютера заменяет старые данные
+    if (comp && obj.kind === '1c-doktor-export') {
+      const idx = fleet.files.findIndex((f) => f.kind === '1c-doktor-export' && fleetComputerOf(f) === comp);
+      if (idx >= 0) { fleet.files.splice(idx, 1); fleet.names.splice(idx, 1); }
+    }
+    fleet.files.push(obj);
+    fleet.names.push(name || comp || 'файл');
+  }
+
+  $('#fleetFiles').addEventListener('change', async (e) => {
+    const files = [...(e.target.files || [])];
+    let bad = 0;
+    for (const file of files) {
+      try {
+        const obj = JSON.parse(await file.text());
+        fleetAdd(obj, file.name);
+      } catch (err) { bad++; }
+    }
+    e.target.value = '';
+    if (bad) toast(`Не удалось прочитать файлов: ${bad}`, 'warn');
+    await fleetRefresh();
+  });
+
+  $('#fleetAddSelf').addEventListener('click', async () => {
+    try { const b = await api.fleetSelf(); fleetAdd(b, `${b.computer || 'этот компьютер'} (текущий)`); await fleetRefresh(); } catch (e) { toast(e.message, 'warn', 7000); }
+  });
+  $('#fleetSaveSelf').addEventListener('click', async () => {
+    try { const p = await api.fleetSaveSelf(); if (p) toast('Сохранено: ' + p, 'ok', 7000); } catch (e) { toast(e.message, 'warn', 7000); }
+  });
+  $('#fleetClear').addEventListener('click', () => { fleet.files = []; fleet.names = []; fleetRefresh(); });
+  $('#fleetExport').addEventListener('click', async () => {
+    if (!fleet.summary) return;
+    try { const p = await api.fleetExport(fleet.summary); if (p) toast(/вкладке/.test(p) ? p : 'Отчёт сохранён: ' + p, 'ok', 7000); } catch (e) { toast(e.message, 'err'); }
+  });
+  $('#fleetDemo').addEventListener('click', async () => {
+    const b = $('#fleetDemo');
+    b.disabled = true;
+    try { const list = await api.fleetDemo(); fleet.files = []; fleet.names = []; for (const o of list) fleetAdd(o.data, o.name); await fleetRefresh(); } catch (e) { toast(e.message, 'err'); }
+    b.disabled = false;
+  });
+  // для автоматических скриншотов и демо
+  window.__fleetLoad = async (objs) => { for (const o of objs) fleetAdd(o.data, o.name); await fleetRefresh(); };
+
   // ------------------------------------------------------------ init
   (async function init() {
     try {
@@ -796,6 +1052,7 @@
       if (state.info.demo) {
         $('#envBadge').classList.remove('hidden');
         $('#envBadge').title = 'Работа с имитацией: компьютер, 1С и замеры смоделированы';
+        if (api.fleetDemo) $('#fleetDemo').classList.remove('hidden');
       }
     } catch (e) { /* ignore */ }
     doDiscover();

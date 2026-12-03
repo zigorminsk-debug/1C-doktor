@@ -61,7 +61,7 @@ const notice = (text, quiet) => { console.log(text); if (gha && !quiet) console.
   assert.ok(c.searchIndex && Array.isArray(c.searchIndex.rules), 'collect.searchIndex');
   assert.ok((c.searchIndex.paths || []).some((x) => x.role === 'base' && x.exists && typeof x.notIndexed === 'boolean'), 'searchIndex: база найдена');
   assert.ok(c.exploit && Array.isArray(c.exploit.ifeo), 'collect.exploit');
-  notice('extra2: ' + JSON.stringify({ searchIndex: c.searchIndex, exploit: c.exploit, power: c.power, dc: c.time.dc }).slice(0, 3500));
+  notice('extra2: ' + JSON.stringify({ searchIndex: c.searchIndex, exploit: c.exploit, power: c.power, dc: c.time.dc }).slice(0, 3500), true);
   notice('extra: ' + JSON.stringify({ printers: c.printers, proxy: c.proxy, time: c.time, netFolders: c.netFolders, smb: c.smb, events: c.events, smart: c.smart, memoryModules: c.memoryModules, sessions: c.sessions, defenderExtra: c.defenderExtra, errors: c.errors }).slice(0, 3500));
   const fb = c.bases.find((b) => b.id === 'a');
   assert.strictEqual(fb.exists, true, 'файловая база найдена (путь с кириллицей и пробелами)');
@@ -69,7 +69,7 @@ const notice = (text, quiet) => { console.log(text); if (gha && !quiet) console.
   const sb = c.bases.find((b) => b.id === 'b');
   assert.strictEqual(sb.host, 'localhost');
   assert.strictEqual(sb.port, 1541);
-  notice(JSON.stringify({ os: c.os, cpu: c.cpu, power: c.power, disks: c.disks, av: c.antivirus, bases: c.bases, durationMs: c.durationMs, errors: c.errors }));
+  notice(JSON.stringify({ os: c.os, cpu: c.cpu, power: c.power, disks: c.disks, av: c.antivirus, bases: c.bases, durationMs: c.durationMs, errors: c.errors }), true);
 
   step('monitor.ps1');
   const tMon = Date.now();
@@ -93,7 +93,7 @@ const notice = (text, quiet) => { console.log(text); if (gha && !quiet) console.
     assert.ok(Array.isArray(s.top), 'top');
   }
   assert.ok(firstAt < 15000, 'первый замер быстрее 15 с, было ' + firstAt);
-  notice(`hello=${JSON.stringify(hello)} firstSampleMs=${firstAt} perf=${samples.map((x) => x.perf).join(',')}\n` + JSON.stringify(samples[samples.length - 1]).slice(0, 1200));
+  notice(`hello=${JSON.stringify(hello)} firstSampleMs=${firstAt} perf=${samples.map((x) => x.perf).join(',')}\n` + JSON.stringify(samples[samples.length - 1]).slice(0, 1200), true);
 
   step('monitor.ps1: окна, зависание и соединения процесса «1cv8c»');
   {
@@ -256,6 +256,51 @@ const notice = (text, quiet) => { console.log(text); if (gha && !quiet) console.
     notice('watch: ' + JSON.stringify(recs[recs.length - 1]) + `\nschtasks: enable=${JSON.stringify(en)} status=${JSON.stringify(st1)} disable=${JSON.stringify(dis)} after=${JSON.stringify(st2)}`);
     assert.ok(st1.enabled, 'задание создано');
     assert.ok(!st2.enabled, 'задание удалено');
+  }
+
+  step('server.ps1: службы, СУБД, кластер через имитацию rac');
+  {
+    const net = require('net');
+    const fake = net.createServer((sock) => sock.end()).listen(15450, '127.0.0.1');
+    await new Promise((r) => fake.on('listening', r));
+    const rac = path.join(os.tmpdir(), 'doktor-rac-smoke.cmd');
+    const CL = '11111111-2222-3333-4444-555555555555';
+    fs.writeFileSync(rac, [
+      '@echo off',
+      'if "%1"=="agent" (echo 8.3.24.1548& exit /b 0)',
+      `if "%1"=="cluster" (echo cluster                       : ${CL}& echo host                          : smoke& echo port                          : 1541& echo name                          : "Smoke cluster"& echo lifetime-limit                : 0& echo max-memory-size               : 0& echo security-level                : 0& exit /b 0)`,
+      'if "%1"=="process" (echo process : aaaa& echo pid : 4321& echo running : yes& echo turned-on : yes& echo memory-size : 1048576& echo connections : 5& echo available-perfomance : 45& echo avg-call-time : 0.200& echo avg-db-call-time : 0.150& echo avg-lock-call-time : 0.002& echo avg-server-call-time : 0.040& exit /b 0)',
+      'if "%1"=="session" (echo session : s1& echo user-name : smoke& echo app-id : 1CV8C& echo blocked-by-dbms : 1& echo.& echo session : s2& echo app-id : BackgroundJob& exit /b 0)',
+      'echo.',
+      'exit /b 0',
+      '',
+    ].join('\r\n'), 'ascii');
+    const t0 = Date.now();
+    const data = await backend.server({ rac: { host: '127.0.0.1', port: 15450, user: '', pwd: '', candidates: [rac] }, dbms: true });
+    fake.close();
+    const { analyzeServer } = require('../src/core/server');
+    const a = analyzeServer(data, {});
+    notice(`ms=${Date.now() - t0} roles=${a.summary.roles.join(',')} services=${JSON.stringify((data.services || []).map((x) => x.kind + ':' + x.name + ':' + x.state))} mssql=${JSON.stringify(data.mssql || []).slice(0, 600)} pg=${(data.postgres || []).length} ` +
+      `rac=${JSON.stringify({ reach: data.rac.reach, exe: data.rac.exe, ver: data.rac.agentVersion, clusters: (data.rac.clusters || []).length })} procs=${a.summary.processes.length} sessions=${a.summary.sessions && a.summary.sessions.total} machine=${JSON.stringify(data.machine)} errors=${JSON.stringify(data.errors)}\n` +
+      `score=${a.score} ` + a.findings.map((f) => `[${f.severity}] ${f.title}`).join('; '));
+    assert.ok(data.machine && data.machine.totalMemMB > 0, 'machine');
+    assert.ok(data.rac.reach.ok, 'rac reach');
+    assert.strictEqual(data.rac.agentVersion, '8.3.24.1548');
+    assert.strictEqual((data.rac.clusters || []).length, 1, 'кластер прочитан через rac');
+    assert.strictEqual(a.summary.processes.length, 1, 'process list');
+    assert.strictEqual(a.summary.processes[0].perf, 45);
+    assert.strictEqual(a.summary.sessions.total, 2, 'session list');
+    assert.ok(a.findings.some((f) => f.id.startsWith('srv.db_bound.')), 'db_bound');
+    assert.ok(a.findings.some((f) => f.id === 'srv.blocked'), 'blocked');
+    // fix.ps1: белый список операций SQL Server
+    const bad = await ps.runJson('fix.ps1', { items: [
+      { id: 'a', action: 'mssql_config', params: { instance: '.', op: 'sp_configure', name: 'xp_cmdshell', value: 1 } },
+      { id: 'b', action: 'mssql_config', params: { instance: '.; DROP', op: 'sp_configure', name: 'max degree of parallelism', value: 1 } },
+      { id: 'c', action: 'mssql_config', params: { instance: '.', op: 'db_option', db: 'x', option: 'AUTO_SHRINK', value: 'ON' } },
+    ] }, 60000);
+    notice('mssql whitelist: ' + JSON.stringify(bad), true);
+    assert.ok(bad.every((x) => !x.ok), 'запрещённые операции отклонены');
+    assert.ok(/not allowed/i.test(bad[0].error) && /Bad instance/i.test(bad[1].error) && /not allowed/i.test(bad[2].error));
   }
 
   step('Engine.checkOnly (реальные данные)');

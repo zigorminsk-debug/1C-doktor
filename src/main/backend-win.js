@@ -38,6 +38,7 @@ module.exports = {
   name: 'windows',
   discover: () => ps.runJson('discover.ps1', undefined, 90000),
   collect: (input) => ps.runJson('collect.ps1', input, 300000),
+  server: (input) => ps.runJson('server.ps1', input, 240000),
   startMonitor(onSample, onExit, opts) {
     const o = opts || {};
     const args = ['-IntervalMs', String(o.intervalMs || 1000)];

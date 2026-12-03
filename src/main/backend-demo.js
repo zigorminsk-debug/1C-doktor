@@ -1,4 +1,5 @@
 'use strict';
+const { demoServer } = require('./demo-server');
 /**
  * Демонстрационный режим (не Windows / предпросмотр интерфейса):
  * имитирует компьютер с 1С, мониторинг и запуск клиента.
@@ -149,6 +150,16 @@ class DemoBackend {
     };
   }
 
+  async server(input) {
+    await this.delay(2200);
+    const data = demoServer({ applied: this.applied, serverFixes: this.serverFixes || [] });
+    if (input && input.rac && input.rac.host && !/^(localhost|127\.0\.0\.1|srv1c)$/i.test(input.rac.host)) {
+      data.rac.host = input.rac.host;
+    }
+    if (input && input.dbms === false) { delete data.mssql; delete data.postgres; }
+    return data;
+  }
+
   plan() {
     // базовое время + «штрафы», снимаемые исправлениями
     let windowAt = 1800, loadMs = 4500;
@@ -243,6 +254,7 @@ class DemoBackend {
     await this.delay(elevated ? 1500 : 700);
     return items.map((i) => {
       this.applied.add(i.action);
+      if (i.action === 'mssql_config') { this.serverFixes = this.serverFixes || []; this.serverFixes.push(i.params || {}); }
       if (i.action === 'clear_cache') this.cacheCleared = true;
       return { id: i.id, action: i.action, ok: true, result: { message: 'demo' } };
     });
