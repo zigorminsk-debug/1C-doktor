@@ -33,6 +33,7 @@ class Engine {
     this.appVersion = o.appVersion || '0.0.0';
     this.ignoreNames = o.ignoreNames || [];
     this.ignorePids = o.ignorePids || [];
+    this.monitorStartTimeoutMs = o.monitorStartTimeoutMs || 45000;
     this.lastDiscover = null;
     this.lastBases = [];
     this.session = null;
@@ -127,14 +128,27 @@ class Engine {
     this.log('Запуск монитора производительности…');
 
     let resolveFirst;
-    const firstSample = new Promise((r) => { resolveFirst = r; });
+    let firstSample = new Promise((r) => { resolveFirst = r; });
     let doneResolve;
     const done = new Promise((r) => { doneResolve = r; });
     let tailLeft = 2;
+    let gen = 0; // поколение монитора: замеры «старого» монитора после переключения игнорируются
+    let perfMode = null;
+    let perfErrorShown = false;
 
-    let monitorDied = false;
-    s.monitor = this.backend.startMonitor((sample) => {
-      if (s.finished || monitorDied) return;
+    const onSample = (my) => (sample) => {
+      if (s.finished || my !== gen) return;
+      if (sample.hello) {
+        this.log(`PowerShell ${sample.ps || ''} запущен (режим языка: ${sample.lang || '?'}), ожидание данных…`);
+        if (sample.lang && sample.lang !== 'FullLanguage') this.log('PowerShell работает в ограниченном режиме (политика безопасности) — часть данных может быть недоступна', 'warn');
+        return;
+      }
+      if (sample.perf && sample.perf !== perfMode) {
+        if (sample.perf === 'wmi') this.log('Счётчики производительности Windows (WMI) подключены');
+        else if (sample.perf === 'proc') this.log('Счётчики WMI ещё не готовы — загрузка CPU оценивается по процессам, диск и сеть появятся позже');
+        perfMode = sample.perf;
+      }
+      if (sample.perfError && !perfErrorShown) { perfErrorShown = true; this.log('WMI: ' + String(sample.perfError).slice(0, 300), 'warn'); }
       s.samples.push(sample);
       resolveFirst(sample);
       this.emit({ type: 'sample', sample: this.uiSample(sample, s) });
@@ -146,20 +160,52 @@ class Engine {
           doneResolve();
         }
       }
-    }, () => {
-      // монитор завершился раньше времени
-      if (s.finished) return;
-      monitorDied = true;
-      if (s.tracker && !s.tracker.done) {
-        this.log('Монитор производительности неожиданно завершился', 'warn');
-        for (const ev of s.tracker.markReady(Date.now())) this.onTrackerEvent(ev, s);
-      }
-      doneResolve();
-    });
+    };
 
-    const first = await Promise.race([firstSample, delay(25000).then(() => null)]);
+    let switched = false;
+    const switchToBasic = (reason) => {
+      if (switched || s.finished) return false;
+      switched = true;
+      gen++;
+      try { if (s.monitor) s.monitor.stop(); } catch (e) { /* ignore */ }
+      this.log('Основной монитор недоступен: ' + reason, 'warn');
+      if (!this.backend.startBasicMonitor) {
+        s.monitor = null;
+        return false;
+      }
+      this.log('Включён упрощённый мониторинг (без PowerShell): CPU, память и процессы 1С; данных о диске и сети не будет', 'warn');
+      s.monitorKind = 'basic';
+      s.monitor = this.backend.startBasicMonitor(onSample(gen));
+      return true;
+    };
+
+    const onExit = (my) => (code, details) => {
+      if (s.finished || my !== gen) return;
+      const reason = `процесс PowerShell завершился (код ${code})` + (details ? ': ' + details.split(/\r?\n/).slice(-6).join(' ').slice(0, 600) : '');
+      if (!switchToBasic(reason)) {
+        if (s.tracker && !s.tracker.done) {
+          for (const ev of s.tracker.markReady(Date.now())) this.onTrackerEvent(ev, s);
+        }
+        doneResolve();
+      }
+    };
+
+    s.monitorKind = 'powershell';
+    s.monitor = this.backend.startMonitor(onSample(gen), onExit(gen));
+
+    let first = await Promise.race([firstSample, delay(this.monitorStartTimeoutMs).then(() => null)]);
     if (s.cancelled) return this.finishCancelled(s);
-    if (!first) throw new Error('Монитор производительности не запустился (PowerShell недоступен?)');
+    if (!first && !switched) {
+      const det = s.monitor && s.monitor.details ? s.monitor.details() : '';
+      switchToBasic(`нет данных от PowerShell в течение ${Math.round(this.monitorStartTimeoutMs / 1000)} с` + (det ? ': ' + det.slice(0, 400) : ''));
+    }
+    if (!first && switched) {
+      firstSample = new Promise((r) => { resolveFirst = r; });
+      if (s.samples.length) first = s.samples[0];
+      else first = await Promise.race([firstSample, delay(15000).then(() => null)]);
+    }
+    if (s.cancelled) return this.finishCancelled(s);
+    if (!first) throw new Error('Не удалось запустить мониторинг ни одним способом. Подробности — в журнале событий выше.');
     this.log('Мониторинг включён. Сбор фоновых показателей…');
     this.stage('baseline', 'Измерение фоновой нагрузки');
     await this.waitSamples(s, 3, 8000);
@@ -210,7 +256,7 @@ class Engine {
 
     this.stage('analyze', 'Анализ и подбор решений');
     const stats = summarize(s.samples, tr, { knownPids: s.preRunning, ignoreNames: this.ignoreNames, ignorePids: this.ignorePids.concat(s.monitor && s.monitor.pid ? [s.monitor.pid] : []) });
-    const measurement = Object.assign({}, tr, { stats, series: compactSeries(s.samples) });
+    const measurement = Object.assign({}, tr, { stats, series: compactSeries(s.samples), monitor: s.monitorKind, perfSource: (s.samples.find((x) => x.perf === 'wmi') ? 'wmi' : (s.samples[0] || {}).perf) || null });
     const result = this.buildResult(s, collect, measurement);
     s.finished = true;
     this.lastResult = result;

@@ -107,7 +107,7 @@ try {
         loadPercent  = $cpus[0].LoadPercentage
     }
     try {
-        $perf = Get-CimInstance Win32_PerfFormattedData_Counters_ProcessorInformation -Filter "Name='_Total'"
+        $perf = Get-CimInstance Win32_PerfFormattedData_Counters_ProcessorInformation -Filter "Name='_Total'" -OperationTimeoutSec 20
         if ($perf -and $perf.PercentProcessorPerformance) { $result.cpu.performancePercent = [int]$perf.PercentProcessorPerformance }
     } catch {}
 } catch { $result.errors += "cpu: $($_.Exception.Message)" }

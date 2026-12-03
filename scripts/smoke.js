@@ -51,18 +51,46 @@ const notice = (text) => { console.log(text); if (gha) console.log(`::notice tit
   notice(JSON.stringify({ os: c.os, cpu: c.cpu, power: c.power, disks: c.disks, av: c.antivirus, bases: c.bases, durationMs: c.durationMs, errors: c.errors }));
 
   step('monitor.ps1');
+  const tMon = Date.now();
+  let hello = null, firstAt = null;
   const samples = await new Promise((resolve, reject) => {
     const got = [];
-    const timer = setTimeout(() => { m.stop(); reject(new Error('monitor timeout')); }, 60000);
-    const m = backend.startMonitor((s) => { got.push(s); if (got.length >= 3) { clearTimeout(timer); m.stop(); resolve(got); } }, (code) => { if (got.length < 3) { clearTimeout(timer); reject(new Error('monitor exited ' + code)); } });
+    const timer = setTimeout(() => { m.stop(); reject(new Error('monitor timeout: ' + (m.details ? m.details() : ''))); }, 60000);
+    const m = backend.startMonitor((s) => {
+      if (s.hello) { hello = s; return; }
+      if (!firstAt) firstAt = Date.now() - tMon;
+      got.push(s);
+      if (got.length >= 4) { clearTimeout(timer); m.stop(); resolve(got); }
+    }, (code, details) => { if (got.length < 4) { clearTimeout(timer); reject(new Error('monitor exited ' + code + ': ' + details)); } });
   });
+  assert.ok(hello, 'hello-строка от монитора');
   for (const s of samples) {
     assert.strictEqual(typeof s.t, 'number');
     assert.strictEqual(typeof s.cpu, 'number', 'cpu');
+    assert.ok(s.totalMemMB > 0, 'память');
     assert.ok(Array.isArray(s.procs), 'procs');
     assert.ok(Array.isArray(s.top), 'top');
   }
-  notice(JSON.stringify(samples[samples.length - 1]).slice(0, 1500));
+  assert.ok(firstAt < 15000, 'первый замер быстрее 15 с, было ' + firstAt);
+  notice(`hello=${JSON.stringify(hello)} firstSampleMs=${firstAt} perf=${samples.map((x) => x.perf).join(',')}\n` + JSON.stringify(samples[samples.length - 1]).slice(0, 1200));
+
+  step('monitor-basic (резервный, без PowerShell)');
+  const { startBasicMonitor } = require('../src/main/monitor-basic');
+  const basic = await new Promise((resolve, reject) => {
+    const got = [];
+    const timer = setTimeout(() => { mb.stop(); reject(new Error('basic monitor timeout')); }, 30000);
+    const mb = startBasicMonitor((s) => { got.push(s); if (got.length >= 3) { clearTimeout(timer); mb.stop(); resolve(got); } });
+  });
+  for (const s of basic) {
+    assert.ok(s.cpu >= 0 && s.cpu <= 100, 'cpu');
+    assert.ok(s.totalMemMB > 0, 'память');
+    assert.ok(Array.isArray(s.procs));
+  }
+  const { execFileSync } = require('child_process');
+  const { parseTasklist } = require('../src/main/monitor-basic');
+  const tl = parseTasklist(execFileSync('tasklist.exe', ['/v', '/fo', 'csv', '/nh', '/fi', 'imagename eq node.exe']).toString('latin1'));
+  assert.ok(tl.some((p) => p.pid === process.pid), 'tasklist видит текущий процесс node');
+  notice(JSON.stringify(basic[basic.length - 1]) + '\n' + JSON.stringify(tl.find((p) => p.pid === process.pid)));
 
   step('fix.ps1 (на тестовых файлах)');
   const conf = path.join(tmp, 'conf', 'conf.cfg');

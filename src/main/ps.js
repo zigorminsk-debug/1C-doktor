@@ -108,24 +108,38 @@ async function runJsonElevated(name, input, timeoutMs = 600000) {
   }
 }
 
-/** Потоковый скрипт (монитор): вызывает onLine для каждой строки JSON */
+/**
+ * Потоковый скрипт (монитор): вызывает onLine для каждой строки JSON.
+ * onExit(code, details) — details содержит хвост stderr/нестандартного вывода для диагностики.
+ */
 function stream(name, args, onLine, onExit) {
   const script = materialize(name);
   const child = spawn(PS_EXE, [...baseArgs(), '-File', script, ...args], { windowsHide: true });
   let buf = '';
+  let errTail = '';
+  let otherTail = '';
+  const keep = (acc, add) => (acc + add).slice(-4000);
   child.stdout.on('data', (d) => {
     buf += d.toString('utf8');
     let idx;
     while ((idx = buf.indexOf('\n')) >= 0) {
       const line = buf.slice(0, idx).trim();
       buf = buf.slice(idx + 1);
-      if (!line || line[0] !== '{') continue;
-      try { onLine(JSON.parse(line)); } catch (e) { /* skip broken line */ }
+      if (!line) continue;
+      if (line[0] !== '{') { otherTail = keep(otherTail, line + '\n'); continue; }
+      try { onLine(JSON.parse(line)); } catch (e) { otherTail = keep(otherTail, line.slice(0, 300) + '\n'); }
     }
   });
-  child.stderr.on('data', () => {});
-  child.on('close', (code) => { if (onExit) onExit(code); });
-  child.on('error', () => { if (onExit) onExit(-1); });
+  child.stderr.on('data', (d) => { errTail = keep(errTail, d.toString('utf8')); });
+  let exited = false;
+  const done = (code) => {
+    if (exited) return;
+    exited = true;
+    if (onExit) onExit(code, (errTail || otherTail).trim());
+  };
+  child.on('close', (code) => done(code));
+  child.on('error', (err) => { errTail = keep(errTail, String(err && err.message || err)); done(-1); });
+  child.details = () => (errTail || otherTail).trim();
   return child;
 }
 
