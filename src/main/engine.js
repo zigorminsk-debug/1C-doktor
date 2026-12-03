@@ -366,6 +366,9 @@ class Engine {
       bases: list.map((b) => ({ id: b.id || '', name: b.name, type: b.type, path: b.path, server: b.server, ref: b.ref, url: b.url, full: !!b.full })),
       techLogDirs,
       platformPaths: [...new Set((d.installs || []).map((i) => i.path).filter(Boolean))].slice(0, 12),
+      timeRefs: base && base.type === 'server' && serverHost(base.server) ? [serverHost(base.server)] : [],
+      uncPaths: uncPathsFor(d, this.lastBases, base),
+      rac: racFor(d, base),
     });
   }
 
@@ -542,6 +545,40 @@ class Engine {
   }
 }
 
+/** Имя первого сервера из строки Srvr (tcp://srv1:1541,srv2) */
+function serverHost(server) {
+  const first = String(server || '').split(/[,;]/)[0].trim().replace(/^tcp:\/\//i, '');
+  const br = /^\[([^\]]+)\](:\d+)?$/.exec(first);
+  if (br) return br[1];
+  const h = (first.match(/:/g) || []).length > 1 ? first : first.replace(/:\d+$/, '');
+  return h || null;
+}
+
+/** Сетевые пути, к которым 1С обращается при запуске: файловые базы, общие списки, настройки 1CEStart */
+function uncPathsFor(d, bases, sel) {
+  const out = [];
+  const add = (path, source) => { if (/^\\\\[^\\]+\\/.test(path || '') && !out.some((x) => x.path.toLowerCase() === path.toLowerCase())) out.push({ path, source }); };
+  if (sel && sel.type === 'file') add(sel.path, `выбранная база «${sel.name}»`);
+  for (const l of d.infobaseLists || []) if (l.kind === 'common') add(l.path, 'общий список баз (1CEStart)');
+  for (const f of d.cestart || []) {
+    for (const line of String(f.text || '').split(/\r?\n/)) {
+      const m = /^\s*([A-Za-z]+)\s*=\s*(\\\\.+?)\s*$/.exec(line);
+      if (m) add(m[2], `1cestart.cfg: ${m[1]}`);
+    }
+  }
+  for (const b of bases || []) if (b.type === 'file') add(b.path, `база «${b.name}»`);
+  return out.slice(0, 20);
+}
+
+/** rac.exe выбранной платформы и сервер выбранной базы — для сверки версии сервера 1С */
+function racFor(d, base) {
+  if (!base || base.type !== 'server') return null;
+  const host = serverHost(base.server);
+  const inst = (d.installs || []).find((i) => i.server) || (d.installs || [])[0];
+  if (!host || !inst || !inst.bin) return null;
+  return { exe: inst.bin + '\\rac.exe', host };
+}
+
 function delay(ms) { return new Promise((r) => setTimeout(r, ms)); }
 
-module.exports = { Engine, normalizeId };
+module.exports = { Engine, normalizeId, serverHost, uncPathsFor };

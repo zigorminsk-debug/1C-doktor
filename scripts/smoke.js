@@ -53,6 +53,10 @@ const notice = (text) => { console.log(text); if (gha) console.log(`::notice tit
   assert.ok(lp, 'locations.platform');
   assert.ok(/\\настоящий каталог\\8\.3\.99\.1$/i.test(lp.real) && !/ссылка/.test(lp.real), 'junction раскрыт: ' + JSON.stringify(lp));
   notice('locations: ' + JSON.stringify(c.locations));
+  for (const k of ['printers', 'proxy', 'time', 'netFolders', 'smb', 'events', 'smart', 'memoryModules', 'sessions']) assert.ok(c[k], 'collect.' + k);
+  assert.ok(Array.isArray(c.time.checks) && c.time.checks.length, 'time.checks');
+  assert.ok(c.memoryModules.modules.length > 0, 'memoryModules.modules');
+  notice('extra: ' + JSON.stringify({ printers: c.printers, proxy: c.proxy, time: c.time, netFolders: c.netFolders, smb: c.smb, events: c.events, smart: c.smart, memoryModules: c.memoryModules, sessions: c.sessions, defenderExtra: c.defenderExtra, errors: c.errors }).slice(0, 3500));
   const fb = c.bases.find((b) => b.id === 'a');
   assert.strictEqual(fb.exists, true, 'файловая база найдена (путь с кириллицей и пробелами)');
   assert.strictEqual(fb.cdSize, 1024 * 1024, 'размер 1Cv8.1CD');

@@ -5,6 +5,7 @@
  */
 const { parseKeyValue, parseLogcfg, parseNethasp, compareVersions } = require('./parsers');
 const { fmtBytes, fmtMs, fmtMB } = require('./format');
+const { analyzeExtra } = require('./checks-extra');
 
 const GB = 1024 ** 3;
 const MB = 1024 ** 2;
@@ -854,6 +855,9 @@ function analyze(input) {
     if (info && b === info) continue;
     if (b.type === 'file' && b.exists && b.cdSize) param('Другие базы', b.name, `${fmtBytes(b.cdSize)} — ${b.path}`);
   }
+
+  // ======================== ДОПОЛНИТЕЛЬНЫЕ ПРОВЕРКИ ========================
+  analyzeExtra({ c, d, selBase, selInstall, bases, add, param });
 
   // ======================== ИТОГ ========================
   findings.sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity] || IMPACT_ORDER[a.impact] - IMPACT_ORDER[b.impact]);

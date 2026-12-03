@@ -81,6 +81,7 @@ function parseIbases(text, source) {
         folder: b.props.folder || '/',
         app: (b.props.app || 'Auto'),
         version: b.props.version || '',
+        speed: b.props.clientconnectionspeed || '',
         appArch: b.props.apparch || '',
         source: source || 'user',
         connect: b.props.connect || '',

@@ -455,5 +455,301 @@ try {
     }
 } catch {}
 
+# ======================================================================
+# Extra checks (v1.1): printer, proxy/WPAD, time, network folders, SMB,
+# event logs, SMART/TRIM, memory modules, sessions, Defender CFA
+# ======================================================================
+function Get-NtpOffset([string]$server) {
+    $udp = New-Object Net.Sockets.UdpClient
+    try {
+        $udp.Client.ReceiveTimeout = 2000
+        $udp.Connect($server, 123)
+        $req = New-Object byte[] 48
+        $req[0] = 0x1B
+        $t1 = [DateTime]::UtcNow
+        [void]$udp.Send($req, 48)
+        $ep = New-Object Net.IPEndPoint([Net.IPAddress]::Any, 0)
+        $resp = $udp.Receive([ref]$ep)
+        $t4 = [DateTime]::UtcNow
+        if ($resp.Length -lt 48) { return @{ server = $server; ok = $false; error = 'short reply' } }
+        $epoch = New-Object DateTime 1900, 1, 1, 0, 0, 0, ([DateTimeKind]::Utc)
+        $stamps = @()
+        foreach ($o in @(32, 40)) {
+            $int = [double]0; $frac = [double]0
+            for ($i = 0; $i -lt 4; $i++) { $int = $int * 256 + $resp[$o + $i]; $frac = $frac * 256 + $resp[$o + 4 + $i] }
+            $stamps += $epoch.AddMilliseconds($int * 1000 + $frac * 1000 / 4294967296)
+        }
+        $t2 = $stamps[0]; $t3 = $stamps[1]
+        if ($t2.Year -lt 2000) { return @{ server = $server; ok = $false; error = 'no time in reply' } }
+        $offset = (($t2 - $t1).TotalMilliseconds + ($t3 - $t4).TotalMilliseconds) / 2
+        $rtt = ($t4 - $t1).TotalMilliseconds - ($t3 - $t2).TotalMilliseconds
+        return @{ server = $server; ok = $true; offsetMs = [math]::Round($offset); rttMs = [math]::Round($rtt) }
+    } catch {
+        return @{ server = $server; ok = $false; error = $_.Exception.Message }
+    } finally { $udp.Close() }
+}
+
+function Get-HostFromUnc([string]$p) {
+    if ($p -match '^\\\\([^\\]+)') { return $Matches[1] }
+    return $null
+}
+
+# ---------------- default printer ----------------
+try {
+    $sw3 = [Diagnostics.Stopwatch]::StartNew()
+    $printers = @(Get-CimInstance Win32_Printer -OperationTimeoutSec 20)
+    $listMs = [math]::Round($sw3.Elapsed.TotalMilliseconds)
+    $def = $printers | Where-Object { $_.Default } | Select-Object -First 1
+    $pinfo = @{ count = $printers.Count; listMs = $listMs; default = $null }
+    if ($def) {
+        $d = @{
+            name = [string]$def.Name; network = [bool]$def.Network; offline = [bool]$def.WorkOffline
+            status = [int]$def.PrinterStatus; errorState = [int]$def.DetectedErrorState; port = [string]$def.PortName
+            server = [string]$def.ServerName; driver = [string]$def.DriverName
+        }
+        $target = $null; $tport = 0
+        if ($d.server) { $target = $d.server.TrimStart('\'); $tport = 445 }
+        elseif ($d.name -match '^\\\\([^\\]+)\\') { $target = $Matches[1]; $tport = 445 }
+        else {
+            $pp = Get-CimInstance Win32_TCPIPPrinterPort -Filter ("Name='" + ($d.port -replace "'", "''") + "'") -OperationTimeoutSec 10
+            if ($pp -and $pp.HostAddress) { $target = [string]$pp.HostAddress; $tport = $(if ($pp.PortNumber) { [int]$pp.PortNumber } else { 9100 }) }
+        }
+        if ($target) { $d.target = $target; $d.targetPort = $tport; $d.reach = Test-Tcp $target $tport 2000 }
+        $pinfo.default = $d
+    }
+    $result.printers = $pinfo
+} catch { $result.errors += "printers: $($_.Exception.Message)" }
+
+# ---------------- proxy / WPAD ----------------
+try {
+    $isk = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
+    $is = Get-ItemProperty $isk -ErrorAction SilentlyContinue
+    $px = @{
+        enabled = [bool]($is.ProxyEnable); server = [string]$is.ProxyServer; bypass = [string]$is.ProxyOverride
+        autoConfigUrl = [string]$is.AutoConfigURL; autoDetect = $null; winhttp = $null
+    }
+    $dcs = (Get-ItemProperty "$isk\Connections" -ErrorAction SilentlyContinue).DefaultConnectionSettings
+    if ($dcs -and $dcs.Length -gt 8) { $px.autoDetect = [bool]($dcs[8] -band 8) }
+    $wh = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Internet Settings\Connections' -ErrorAction SilentlyContinue).WinHttpSettings
+    if ($wh -and $wh.Length -ge 16) {
+        $flags = [BitConverter]::ToInt32($wh, 8)
+        $len = [BitConverter]::ToInt32($wh, 12)
+        $wp = ''
+        if ($len -gt 0 -and $wh.Length -ge 16 + $len) { $wp = [Text.Encoding]::ASCII.GetString($wh, 16, $len) }
+        $px.winhttp = @{ proxy = $wp; direct = (($flags -band 2) -eq 0) }
+    }
+    if ($px.enabled -and $px.server) {
+        $first = ($px.server -split ';')[0] -replace '^[a-z]+=', ''
+        $hp = $first -split ':'
+        if ($hp.Count -ge 2) { $px.serverReach = Test-Tcp $hp[0] ([int]$hp[1]) 2000 }
+    }
+    if ($px.autoConfigUrl -match '^[a-z]+://([^/:]+)(:(\d+))?') {
+        $pport = $(if ($Matches[3]) { [int]$Matches[3] } elseif ($px.autoConfigUrl -like 'https*') { 443 } else { 80 })
+        $px.pacReach = Test-Tcp $Matches[1] $pport 2000
+    }
+    if ($px.autoDetect) {
+        $sw4 = [Diagnostics.Stopwatch]::StartNew()
+        try { $a = [Net.Dns]::GetHostAddresses('wpad'); $px.wpad = @{ found = ($a.Count -gt 0); ms = [math]::Round($sw4.Elapsed.TotalMilliseconds) } }
+        catch { $px.wpad = @{ found = $false; ms = [math]::Round($sw4.Elapsed.TotalMilliseconds) } }
+    }
+    $result.proxy = $px
+} catch { $result.errors += "proxy: $($_.Exception.Message)" }
+
+# ---------------- time synchronization ----------------
+try {
+    $refs = New-Object System.Collections.ArrayList
+    if ($inp -and $inp.timeRefs) { foreach ($r in $inp.timeRefs) { if ($r) { [void]$refs.Add([string]$r) } } }
+    if ($env:LOGONSERVER) {
+        $ls = $env:LOGONSERVER.TrimStart('\')
+        if ($ls -and $ls -ne $env:COMPUTERNAME) { [void]$refs.Add($ls) }
+    }
+    [void]$refs.Add('time.windows.com')
+    $tinfo = @{ checks = @(); service = $null; domain = $null }
+    try { $tinfo.service = [string](Get-Service W32Time -ErrorAction Stop).Status } catch {}
+    try { $tinfo.domain = [bool](Get-CimInstance Win32_ComputerSystem).PartOfDomain } catch {}
+    foreach ($r in ($refs | Select-Object -Unique | Select-Object -First 3)) {
+        $n = Get-NtpOffset $r
+        $tinfo.checks += $n
+        if ($n.ok) { break }
+    }
+    $result.time = $tinfo
+} catch { $result.errors += "time: $($_.Exception.Message)" }
+
+# ---------------- network folders: mapped drives and UNC paths used by 1C ----------------
+try {
+    $maps = @()
+    $seenMap = @{}
+    try {
+        foreach ($m in (Get-SmbMapping -ErrorAction Stop)) {
+            $l = ([string]$m.LocalPath).TrimEnd(':').ToUpperInvariant()
+            $seenMap[$l] = $true
+            $maps += @{ letter = $l; remote = [string]$m.RemotePath; status = [string]$m.Status }
+        }
+    } catch {}
+    foreach ($k in (Get-ChildItem 'HKCU:\Network' -ErrorAction SilentlyContinue)) {
+        $l = ([string]$k.PSChildName).ToUpperInvariant()
+        if ($seenMap.ContainsKey($l)) { continue }
+        $rp = (Get-ItemProperty $k.PSPath -ErrorAction SilentlyContinue).RemotePath
+        $maps += @{ letter = $l; remote = [string]$rp; status = 'Persistent' }
+    }
+    $servers = @{}
+    foreach ($m in $maps) {
+        $h = Get-HostFromUnc $m.remote
+        if ($h) {
+            if (-not $servers.ContainsKey($h)) { $servers[$h] = Test-Tcp $h 445 2000 }
+            $m.server = $h; $m.reach = $servers[$h]
+        }
+    }
+    $uncs = @()
+    if ($inp -and $inp.uncPaths) {
+        foreach ($u in ($inp.uncPaths | Select-Object -First 20)) {
+            $h = Get-HostFromUnc ([string]$u.path)
+            if (-not $h) { continue }
+            if (-not $servers.ContainsKey($h)) { $servers[$h] = Test-Tcp $h 445 2000 }
+            $uncs += @{ path = [string]$u.path; source = [string]$u.source; server = $h; reach = $servers[$h] }
+        }
+    }
+    $result.netFolders = @{ mapped = $maps; unc = $uncs }
+} catch { $result.errors += "netFolders: $($_.Exception.Message)" }
+
+# ---------------- SMB client and offline files ----------------
+try {
+    $smb = @{}
+    try {
+        $sc = Get-SmbClientConfiguration -ErrorAction Stop
+        $smb.requireSigning = [bool]$sc.RequireSecuritySignature
+        $smb.bandwidthThrottling = [bool]$sc.EnableBandwidthThrottling
+        $smb.largeMtu = [bool]$sc.EnableLargeMtu
+        $smb.insecureGuest = [bool]$sc.EnableInsecureGuestLogons
+        $smb.dirCacheSec = [int]$sc.DirectoryCacheLifetime
+        $smb.fileInfoCacheSec = [int]$sc.FileInfoCacheLifetime
+        $smb.fileNotFoundCacheSec = [int]$sc.FileNotFoundCacheLifetime
+    } catch { $smb.error = $_.Exception.Message }
+    $s1 = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\mrxsmb10' -ErrorAction SilentlyContinue).Start
+    $smb.smb1Client = $(if ($null -eq $s1) { $false } else { [int]$s1 -ne 4 })
+    try {
+        $ofc = Get-CimInstance Win32_OfflineFilesCache -ErrorAction Stop
+        $smb.offlineFiles = @{ enabled = [bool]$ofc.Enabled; active = [bool]$ofc.Active }
+    } catch {}
+    $result.smb = $smb
+} catch { $result.errors += "smb: $($_.Exception.Message)" }
+
+# ---------------- 1C server version via RAS (if rac.exe and RAS are available) ----------------
+try {
+    if ($inp -and $inp.rac -and $inp.rac.exe -and $inp.rac.host -and (Test-Path -LiteralPath ([string]$inp.rac.exe))) {
+        $rh = [string]$inp.rac.host
+        $rinfo = @{ host = $rh; port = 1545; reach = (Test-Tcp $rh 1545 2000) }
+        if ($rinfo.reach.ok) {
+            $psi = New-Object Diagnostics.ProcessStartInfo
+            $psi.FileName = [string]$inp.rac.exe
+            $psi.Arguments = 'agent version ' + $rh + ':1545'
+            $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; $psi.CreateNoWindow = $true
+            $pr = [Diagnostics.Process]::Start($psi)
+            $outTask = $pr.StandardOutput.ReadToEndAsync()
+            if ($pr.WaitForExit(10000)) {
+                $out = $outTask.Result
+                if ($out -match '(\d+\.\d+\.\d+\.\d+)') { $rinfo.version = $Matches[1] } else { $rinfo.raw = $out.Trim() }
+            } else { try { $pr.Kill() } catch {}; $rinfo.error = 'timeout' }
+        }
+        $result.serverVersion = $rinfo
+    }
+} catch { $result.errors += "rac: $($_.Exception.Message)" }
+
+# ---------------- Windows event logs (last 7 days) ----------------
+try {
+    $since = (Get-Date).AddDays(-7)
+    $ev = @{ days = 7; onecCrashes = @(); onecHangs = @(); disk = @(); whea = 0; unexpectedShutdowns = 0; lowMemory = 0; readable = $true }
+    try {
+        foreach ($e in (Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Application Error', 'Application Hang'; StartTime = $since } -MaxEvents 400 -ErrorAction Stop)) {
+            $app = [string]$e.Properties[0].Value
+            if ($app -notmatch '^1cv8') { continue }
+            $item = @{ time = $e.TimeCreated.ToString('o'); app = $app }
+            if ($e.Id -eq 1000) {
+                try { $item.module = [string]$e.Properties[3].Value } catch {}
+                try { $item.code = [string]$e.Properties[6].Value } catch {}
+                if ($ev.onecCrashes.Count -lt 20) { $ev.onecCrashes += $item }
+            } elseif ($e.Id -eq 1002) {
+                if ($ev.onecHangs.Count -lt 20) { $ev.onecHangs += $item }
+            }
+        }
+    } catch { if ([string]$_.FullyQualifiedErrorId -notmatch 'NoMatchingEventsFound') { $ev.readable = $false; $ev.readError = $_.Exception.Message } }
+    $diskGroups = @{}
+    try {
+        foreach ($e in (Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 7, 11, 51, 55, 129, 153, 157; StartTime = $since } -MaxEvents 500 -ErrorAction Stop)) {
+            $prov = [string]$e.ProviderName
+            if ($prov -notmatch '^(disk|Ntfs|Microsoft-Windows-Ntfs|stornvme|storahci|iaStor.*|nvme.*|volmgr|partmgr|atapi|storport|Microsoft-Windows-StorPort)$') { continue }
+            $key = "$prov/$($e.Id)"
+            if (-not $diskGroups.ContainsKey($key)) { $diskGroups[$key] = @{ provider = $prov; id = $e.Id; count = 0; last = $null } }
+            $diskGroups[$key].count++
+            if (-not $diskGroups[$key].last) { $diskGroups[$key].last = $e.TimeCreated.ToString('o') }
+        }
+    } catch {}
+    $ev.disk = @($diskGroups.Values)
+    try { $ev.whea = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WHEA-Logger'; StartTime = $since } -MaxEvents 200 -ErrorAction Stop).Count } catch {}
+    try { $ev.unexpectedShutdowns = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Power'; Id = 41; StartTime = $since } -MaxEvents 50 -ErrorAction Stop).Count } catch {}
+    try { $ev.lowMemory = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Resource-Exhaustion-Detector'; Id = 2004; StartTime = $since } -MaxEvents 50 -ErrorAction Stop).Count } catch {}
+    $result.events = $ev
+} catch { $result.errors += "events: $($_.Exception.Message)" }
+
+# ---------------- SMART / reliability, TRIM ----------------
+try {
+    $sm = @{ access = $true; disks = @(); failurePredicted = $null }
+    try {
+        foreach ($pd in (Get-PhysicalDisk -ErrorAction Stop)) {
+            $o = @{ id = [string]$pd.DeviceId; model = [string]$pd.FriendlyName; media = (Normalize-Media $pd.MediaType); health = [string]$pd.HealthStatus; opStatus = (@($pd.OperationalStatus) -join ',') }
+            try {
+                $rc = $pd | Get-StorageReliabilityCounter -ErrorAction Stop
+                if ($rc) {
+                    $o.wear = $rc.Wear; $o.temperature = $rc.Temperature; $o.readErrorsUncorrected = $rc.ReadErrorsUncorrected
+                    $o.readErrorsTotal = $rc.ReadErrorsTotal; $o.writeErrorsUncorrected = $rc.WriteErrorsUncorrected; $o.powerOnHours = $rc.PowerOnHours
+                }
+            } catch { $sm.access = $false }
+            $sm.disks += $o
+        }
+    } catch {}
+    try {
+        $fp = @(Get-CimInstance -Namespace root\wmi -ClassName MSStorageDriver_FailurePredictStatus -ErrorAction Stop)
+        $sm.failurePredicted = [bool]($fp | Where-Object { $_.PredictFailure })
+    } catch {}
+    try {
+        $fs = (& fsutil behavior query DisableDeleteNotify 2>$null) -join "`n"
+        if ($fs -match 'NTFS\s+DisableDeleteNotify\s*=\s*(\d)') { $sm.trimDisabled = ($Matches[1] -eq '1') }
+        elseif ($fs -match 'DisableDeleteNotify\s*=\s*(\d)') { $sm.trimDisabled = ($Matches[1] -eq '1') }
+    } catch {}
+    $result.smart = $sm
+} catch { $result.errors += "smart: $($_.Exception.Message)" }
+
+# ---------------- memory modules ----------------
+try {
+    $mods = @()
+    foreach ($mm in (Get-CimInstance Win32_PhysicalMemory -OperationTimeoutSec 15)) {
+        $mods += @{ sizeMB = [math]::Round($mm.Capacity / 1MB); speed = [int]$mm.Speed; configured = [int]$mm.ConfiguredClockSpeed; slot = [string]$mm.DeviceLocator; bank = [string]$mm.BankLabel }
+    }
+    $slots = $null
+    try { $slots = [int](@(Get-CimInstance Win32_PhysicalMemoryArray | Where-Object { $_.Use -eq 3 }) | Measure-Object -Property MemoryDevices -Sum).Sum } catch {}
+    $result.memoryModules = @{ modules = $mods; slots = $slots }
+} catch { $result.errors += "memory: $($_.Exception.Message)" }
+
+# ---------------- sessions: RDP / terminal server ----------------
+try {
+    $sess = @{ name = [string]$env:SESSIONNAME; rdp = ([string]$env:SESSIONNAME -like 'RDP-*'); users = $null; onecProcs = 0; onecWsMB = 0 }
+    try {
+        $q = @(& quser 2>$null)
+        if ($q.Count -gt 1) { $sess.users = $q.Count - 1 }
+    } catch {}
+    foreach ($p in (Get-Process -Name '1cv8', '1cv8c', '1cv8s' -ErrorAction SilentlyContinue)) { $sess.onecProcs++; $sess.onecWsMB += [math]::Round($p.WorkingSet64 / 1MB) }
+    try {
+        $ts = Get-CimInstance -Namespace root\cimv2\TerminalServices -ClassName Win32_TerminalServiceSetting -ErrorAction Stop
+        if ($ts) { $sess.terminalServer = ([int]$ts.TerminalServerMode -eq 1) }
+    } catch {}
+    $result.sessions = $sess
+} catch { $result.errors += "sessions: $($_.Exception.Message)" }
+
+# ---------------- Defender: controlled folder access ----------------
+try {
+    $mp = Get-MpPreference -ErrorAction Stop
+    $result.defenderExtra = @{ controlledFolderAccess = [int]$mp.EnableControlledFolderAccess; allowedApps = @($mp.ControlledFolderAccessAllowedApplications | Where-Object { $_ }) }
+} catch {}
+
 $result.durationMs = [math]::Round($sw.Elapsed.TotalMilliseconds)
 Write-JsonFile $result $OutFile
