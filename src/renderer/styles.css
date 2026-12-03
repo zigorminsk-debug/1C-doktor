@@ -231,3 +231,6 @@ canvas { width: 100%; display: block; }
 .runs { margin: 10px 0 4px; font-size: 13px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .runs .run { padding: 2px 9px; border-radius: 999px; border: 1px solid var(--border); }
 .runs .run.main { border-color: var(--accent); color: var(--accent); }
+.techlog-check { margin-top: 10px; align-items: flex-start; }
+.techlog-check span { font-size: 13px; line-height: 1.4; }
+.techlog-check input { margin-top: 2px; flex: none; }

@@ -209,6 +209,24 @@ class DemoBackend {
 
   async kill() { return this.closeWindow(); }
 
+  techlogDir(id) { return 'C:\\Users\\buh\\AppData\\Local\\Temp\\1C-Doktor-techlog\\' + id; }
+
+  async readTechlog() {
+    const lic = this.applied.has('set_conf') ? 120000 : 4200000;
+    const lines = [
+      `05:01.100001-${lic},LIC,2,process=1cv8c,Txt='Поиск лицензии: аппаратный ключ HASP не обнаружен; получена программная лицензия'`,
+      '05:02.200001-3100000,SCALL,1,process=1cv8c,Context=\'Общий модуль ОбщегоНазначенияВызовСервера.ПараметрыРаботыКлиентаПриЗапуске\',MName=ПараметрыРаботыКлиента',
+      '05:03.400001-1900000,SCALL,1,process=1cv8c,Context=\'Форма Обработка.НачальнаяСтраница.ПриСозданииНаСервере\'',
+      '05:03.900001-640000,SCALL,1,process=1cv8c,Context=\'ОбновлениеИнформационнойБазыВызовСервера.ВыполнитьОбновление\'',
+      "05:04.000001-0,EXCP,1,process=1cv8c,Descr='Ошибка при вызове метода контекста (Выполнить): Не удалось подключиться к сервису Интернет-поддержки'",
+      "05:04.100001-0,EXCP,1,process=1cv8c,Descr='Ошибка при вызове метода контекста (Выполнить): Не удалось подключиться к сервису Интернет-поддержки'",
+      '05:04.500001-2400000,DBV8DBENG,4,process=1cv8c,Sql="SELECT ... FROM _Document123 ORDER BY _Date_Time DESC",Context=\'Форма Документ.РеализацияТоваровУслуг.ФормаСписка\'',
+    ];
+    return [{ name: '1cv8c_12345/26120310.log', text: '\ufeff' + lines.join('\r\n') }];
+  }
+
+  async removeDir() {}
+
   async fix(items, elevated) {
     await this.delay(elevated ? 1500 : 700);
     return items.map((i) => {

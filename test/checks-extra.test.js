@@ -74,7 +74,7 @@ test('журналы Windows: падения 1С, ошибки диска, WHEA'
 test('SMART, TRIM, память, терминальный сервер, контролируемый доступ', () => {
   const r = run({
     disks: [{ letter: 'C', type: 'local', media: 'SSD' }],
-    smart: { access: true, failurePredicted: false, trimDisabled: true, disks: [{ id: '0', model: 'SSD X', media: 'SSD', health: 'Healthy', wear: 93, temperature: 71, readErrorsUncorrected: 4 }] },
+    smart: { access: true, failurePredicted: false, trimDisabled: true, disks: [{ id: '0', model: 'SSD X', media: 'SSD', health: 'Healthy', wear: 93, temperature: 79, readErrorsUncorrected: 4 }] },
     memoryModules: { slots: 2, modules: [{ sizeMB: 8192, speed: 3200, configured: 2133, slot: 'DIMM1' }] },
     os: { totalMemMB: 32768 }, sessions: { name: 'RDP-Tcp#3', rdp: true, users: 12, onecProcs: 14, onecWsMB: 24000, terminalServer: true },
     defenderExtra: { controlledFolderAccess: 1, allowedApps: [] },

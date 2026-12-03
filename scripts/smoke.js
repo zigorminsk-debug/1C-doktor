@@ -16,7 +16,8 @@ const gha = !!process.env.GITHUB_ACTIONS;
 const enc = (t) => String(t).replace(/%/g, '%25').replace(/\r/g, '').replace(/\n/g, '%0A').slice(0, 3500);
 let current = '';
 const step = (name) => { current = name; console.log('\n=== ' + name); };
-const notice = (text) => { console.log(text); if (gha) console.log(`::notice title=${enc(current)}::${enc(text)}`); };
+// GitHub показывает не более 10 аннотаций на шаг — второстепенные выводим только в лог
+const notice = (text, quiet) => { console.log(text); if (gha && !quiet) console.log(`::notice title=${enc(current)}::${enc(text)}`); };
 
 (async () => {
   step('discover.ps1');
@@ -24,7 +25,7 @@ const notice = (text) => { console.log(text); if (gha) console.log(`::notice tit
   assert.ok(Array.isArray(d.installs), 'installs должен быть массивом');
   assert.strictEqual(typeof d.isAdmin, 'boolean');
   assert.ok(d.paths && d.paths.appData, 'paths.appData');
-  notice(`installs=${d.installs.length} lists=${(d.infobaseLists || []).length} admin=${d.isAdmin}`);
+  notice(`installs=${d.installs.length} lists=${(d.infobaseLists || []).length} admin=${d.isAdmin}`, true);
 
   step('collect.ps1 (тестовые базы)');
   const fileBase = path.join(tmp, 'База');
@@ -154,7 +155,7 @@ const notice = (text) => { console.log(text); if (gha) console.log(`::notice tit
   const { parseTasklist } = require('../src/main/monitor-basic');
   const tl = parseTasklist(execFileSync('tasklist.exe', ['/v', '/fo', 'csv', '/nh', '/fi', 'imagename eq node.exe']).toString('latin1'));
   assert.ok(tl.some((p) => p.pid === process.pid), 'tasklist видит текущий процесс node');
-  notice(JSON.stringify(basic[basic.length - 1]) + '\n' + JSON.stringify(tl.find((p) => p.pid === process.pid)));
+  notice(JSON.stringify(basic[basic.length - 1]) + '\n' + JSON.stringify(tl.find((p) => p.pid === process.pid)), true);
 
   step('fix.ps1 (на тестовых файлах)');
   const conf = path.join(tmp, 'conf', 'conf.cfg');
@@ -181,13 +182,40 @@ const notice = (text) => { console.log(text); if (gha) console.log(`::notice tit
   assert.ok(res.find((r) => r.id === '3').ok, 'clean_temp');
   assert.strictEqual(res.find((r) => r.id === '4').ok, false, 'неизвестное действие -> ошибка');
 
+  step('fix.ps1: временный технологический журнал (techlog_on / techlog_off)');
+  {
+    const tlFile = path.join(tmp, 'bin', 'conf', 'logcfg.xml');
+    const tlLoc = backend.techlogDir('smoke');
+    const on = await ps.runJson('fix.ps1', { items: [{ id: 'on', action: 'techlog_on', params: { file: tlFile, location: tlLoc, userSid: d.userSid } }] }, 60000);
+    notice('on: ' + JSON.stringify(on) + ' userSid=' + d.userSid, true);
+    assert.ok(on[0].ok, 'techlog_on: ' + on[0].error);
+    const xml = fs.readFileSync(tlFile, 'utf8');
+    assert.ok(/1C-Doktor temporary technological log/.test(xml) && xml.includes(tlLoc), 'logcfg.xml содержит маркер и каталог');
+    assert.ok(/value="SCALL"/.test(xml), 'SCALL в журнале');
+    const again = await ps.runJson('fix.ps1', { items: [{ id: 'on2', action: 'techlog_on', params: { file: tlFile, location: tlLoc } }] }, 60000);
+    assert.ok(!again[0].ok && /TECHLOG_EXISTS/.test(again[0].error), 'повторное включение отклонено');
+    const foreign = path.join(tmp, 'foreign', 'logcfg.xml');
+    fs.mkdirSync(path.dirname(foreign), { recursive: true });
+    fs.writeFileSync(foreign, '<config/>');
+    const off = await ps.runJson('fix.ps1', { items: [{ id: 'off', action: 'techlog_off', params: { file: tlFile } }, { id: 'f', action: 'techlog_off', params: { file: foreign } }] }, 60000);
+    notice('off: ' + JSON.stringify(off));
+    assert.ok(off[0].ok && !fs.existsSync(tlFile), 'techlog_off удалил временный файл');
+    assert.ok(fs.existsSync(foreign), 'чужой logcfg.xml не тронут');
+    fs.mkdirSync(path.join(tlLoc, '1cv8c_1'), { recursive: true });
+    fs.writeFileSync(path.join(tlLoc, '1cv8c_1', '26120310.log'), '\ufeff05:01.100001-2100000,SCALL,1,Context=\'X\'\r\n', 'utf8');
+    const files = await backend.readTechlog(tlLoc);
+    assert.strictEqual(files.length, 1, 'readTechlog');
+    await backend.removeDir(tlLoc);
+    assert.ok(!fs.existsSync(tlLoc), 'removeDir');
+  }
+
   step('launch: Start-Process, путь с пробелами и кириллицей');
   const pwsh = ['C:\\Program Files\\PowerShell\\7\\pwsh.exe'].find((p) => fs.existsSync(p));
   if (pwsh) {
     const out = path.join(tmp, 'cl.txt');
     const t0 = Date.now();
     const pr = await backend.launch({ exe: pwsh, args: `-NoProfile -Command "[Environment]::CommandLine | Out-File -Encoding utf8 '${out}'"` });
-    notice(`pid=${pr.pid} startedAt-t0=${pr.startedAt - t0}ms`);
+    notice(`pid=${pr.pid} startedAt-t0=${pr.startedAt - t0}ms`, true);
     assert.ok(pr.pid > 0, 'pid');
     for (let i = 0; i < 60 && !fs.existsSync(out); i++) await new Promise((r) => setTimeout(r, 500));
     const cl = fs.readFileSync(out, 'utf8').replace(/^\ufeff/, '').trim();

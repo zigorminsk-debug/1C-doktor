@@ -2,6 +2,31 @@
 /** Доступ к системе Windows через PowerShell и запуск клиента 1С */
 const path = require('path');
 const { execFile } = require('child_process');
+const fs = require('fs');
+const os = require('os');
+
+/** Прочитать файлы технологического журнала (не более ~40 МБ) */
+function readTechlog(dir) {
+  const out = [];
+  let total = 0;
+  const walk = (d, rel) => {
+    let list = [];
+    try { list = fs.readdirSync(d, { withFileTypes: true }); } catch (e) { return; }
+    for (const e of list) {
+      const full = path.join(d, e.name);
+      if (e.isDirectory()) walk(full, rel ? rel + '/' + e.name : e.name);
+      else if (/\.log$/i.test(e.name) && total < 40 * 1024 * 1024) {
+        try {
+          const text = fs.readFileSync(full, 'utf8');
+          total += text.length;
+          out.push({ name: (rel ? rel + '/' : '') + e.name, text });
+        } catch (err) { /* файл может быть занят — пропускаем */ }
+      }
+    }
+  };
+  walk(dir, '');
+  return out;
+}
 const ps = require('./ps');
 const { startBasicMonitor } = require('./monitor-basic');
 
@@ -26,6 +51,13 @@ module.exports = {
   launch,
   fix: (items, elevated) => (elevated ? ps.runJsonElevated('fix.ps1', { items }) : ps.runJson('fix.ps1', { items }, 600000)),
   closeWindow: (pid) => ps.closeProcessWindow(pid),
+  techlogDir(id) {
+    const dir = path.join(os.tmpdir(), '1C-Doktor-techlog', String(id).replace(/[^\w-]/g, ''));
+    try { fs.mkdirSync(dir, { recursive: true }); } catch (e) { /* ignore */ }
+    return dir;
+  },
+  readTechlog: async (dir) => readTechlog(dir),
+  removeDir: async (dir) => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { /* ignore */ } },
   kill: (pids) => new Promise((resolve) => {
     const args = [];
     for (const p of pids || []) args.push('/PID', String(Number(p)));

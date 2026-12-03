@@ -9,6 +9,7 @@ const { buildLaunch, pickInstall, defaultClient } = require('../core/launch');
 const { LaunchTracker } = require('../core/tracker');
 const { summarize, compactSeries } = require('../core/measure');
 const { analyze } = require('../core/analyzer');
+const { summarizeTechlog } = require('../core/techlog');
 
 const ONEC = new Set(['1cv8', '1cv8c', '1cv8s']);
 
@@ -44,6 +45,7 @@ class Engine {
   // ------------------------------------------------------------------ discovery
   async discover() {
     const d = await this.backend.discover();
+    await this.cleanupStaleTechlog(d);
     const bases = [];
     const seen = new Set();
     for (const l of d.infobaseLists || []) {
@@ -66,6 +68,17 @@ class Engine {
         return { key: b.key, install: inst ? `${inst.version}|${inst.arch}` : null, client: defaultClient(b, inst) };
       }),
     };
+  }
+
+  /** Удалить временный logcfg.xml, оставшийся после прерванного замера */
+  async cleanupStaleTechlog(d) {
+    const stale = (d.logcfg || []).filter((f) => /1C-Doktor temporary technological log/.test(f.text || ''));
+    if (!stale.length || !this.backend.fix) return;
+    try {
+      const res = await this.backend.fix(stale.map((f, i) => ({ id: 'tl' + i, action: 'techlog_off', params: { file: f.path } })), false);
+      const removed = new Set(stale.filter((f, i) => (res.find((r) => r.id === 'tl' + i) || {}).ok));
+      d.logcfg = d.logcfg.filter((f) => !removed.has(f));
+    } catch (e) { /* ignore */ }
   }
 
   resolveTarget(opts) {
@@ -221,58 +234,63 @@ class Engine {
     const remote = s.base.type !== 'file' || /^\\\\/.test(s.base.path || '');
     const runs = [];
     let knownPids = s.preRunning.slice();
-    for (let i = 0; i < runsWanted; i++) {
-      if (i > 0) {
-        this.log(`Пауза перед запуском ${i + 1} из ${runsWanted}…`);
-        await this.waitSamples(s, 3, 8000);
-        if (s.cancelled) break;
-      }
-      this.stage('launch', runsWanted > 1 ? `Запуск 1С:Предприятие (${i + 1} из ${runsWanted})` : 'Запуск 1С:Предприятие');
-      if (i === 0) this.log(`Команда: "${s.cmd.exe}" ${s.cmd.display}`);
-      else this.log(`Запуск ${i + 1} из ${runsWanted}${i === 1 ? ' (повторный, «тёплый»: файлы уже в памяти Windows)' : ''}`);
-      tailLeft = 2;
-      done = new Promise((r) => { doneResolve = r; });
-      const requestAt = Date.now();
-      let pr;
-      try {
-        pr = await this.backend.launch(s.cmd);
-      } catch (e) {
-        if (i === 0) throw new Error('Не удалось запустить 1С: ' + e.message);
-        this.log('Не удалось запустить 1С повторно: ' + e.message, 'warn');
-        break;
-      }
-      s.launchedPid = pr && pr.pid;
-      // точка отсчёта — фактический старт процесса (если известен), иначе момент команды
-      let launchAt = requestAt;
-      if (pr && pr.startedAt && pr.startedAt >= requestAt - 2000 && pr.startedAt <= Date.now() + 1000) launchAt = pr.startedAt;
-      const recent = s.samples.filter((x) => x.t < launchAt).slice(-4).map((x) => x.netRx || 0);
-      const baselineNet = recent.length ? recent.reduce((a, b) => a + b, 0) / recent.length : 0;
-      s.tracker = new LaunchTracker({ knownPids, launchAt, remote, baselineNet, timeoutMs });
-      // замеры, пришедшие во время запуска, передаём трекеру
-      for (const smp of s.samples.filter((x) => x.t >= launchAt)) {
-        for (const ev of s.tracker.add(smp)) this.onTrackerEvent(ev, s);
-      }
-      this.emit({ type: 'launched', t: launchAt, run: i + 1, runs: runsWanted });
-      this.stage('waiting', runsWanted > 1 ? `Ожидание загрузки 1С (${i + 1} из ${runsWanted})` : 'Ожидание загрузки 1С');
+    s.techlog = s.opts.techlog ? await this.techlogOn(s) : null;
+    try {
+      for (let i = 0; i < runsWanted; i++) {
+        if (i > 0) {
+          this.log(`Пауза перед запуском ${i + 1} из ${runsWanted}…`);
+          await this.waitSamples(s, 3, 8000);
+          if (s.cancelled) break;
+        }
+        this.stage('launch', runsWanted > 1 ? `Запуск 1С:Предприятие (${i + 1} из ${runsWanted})` : 'Запуск 1С:Предприятие');
+        if (i === 0) this.log(`Команда: "${s.cmd.exe}" ${s.cmd.display}`);
+        else this.log(`Запуск ${i + 1} из ${runsWanted}${i === 1 ? ' (повторный, «тёплый»: файлы уже в памяти Windows)' : ''}`);
+        tailLeft = 2;
+        done = new Promise((r) => { doneResolve = r; });
+        const requestAt = Date.now();
+        let pr;
+        try {
+          pr = await this.backend.launch(s.cmd);
+        } catch (e) {
+          if (i === 0) throw new Error('Не удалось запустить 1С: ' + e.message);
+          this.log('Не удалось запустить 1С повторно: ' + e.message, 'warn');
+          break;
+        }
+        s.launchedPid = pr && pr.pid;
+        // точка отсчёта — фактический старт процесса (если известен), иначе момент команды
+        let launchAt = requestAt;
+        if (pr && pr.startedAt && pr.startedAt >= requestAt - 2000 && pr.startedAt <= Date.now() + 1000) launchAt = pr.startedAt;
+        const recent = s.samples.filter((x) => x.t < launchAt).slice(-4).map((x) => x.netRx || 0);
+        const baselineNet = recent.length ? recent.reduce((a, b) => a + b, 0) / recent.length : 0;
+        s.tracker = new LaunchTracker({ knownPids, launchAt, remote, baselineNet, timeoutMs });
+        // замеры, пришедшие во время запуска, передаём трекеру
+        for (const smp of s.samples.filter((x) => x.t >= launchAt)) {
+          for (const ev of s.tracker.add(smp)) this.onTrackerEvent(ev, s);
+        }
+        this.emit({ type: 'launched', t: launchAt, run: i + 1, runs: runsWanted });
+        this.stage('waiting', runsWanted > 1 ? `Ожидание загрузки 1С (${i + 1} из ${runsWanted})` : 'Ожидание загрузки 1С');
 
-      await done;
-      if (s.cancelled && s.tracker.status === 'cancelled') {
-        if (!runs.length) { if (s.monitor) s.monitor.stop(); return this.finishCancelled(s); }
-        break;
+        await done;
+        if (s.cancelled && s.tracker.status === 'cancelled') {
+          if (!runs.length) { if (s.monitor) s.monitor.stop(); return this.finishCancelled(s); }
+          break;
+        }
+        const tr = s.tracker.result();
+        runs.push({ tr, knownPids: knownPids.slice() });
+        const ok = ['ready', 'manual', 'timeout'].includes(tr.status);
+        if (runsWanted > 1 && tr.cleanMs !== null) this.log(`Запуск ${i + 1}: ${(tr.cleanMs / 1000).toFixed(1)} с`);
+        const last = i === runsWanted - 1 || !ok;
+        if (ok && tr.mainPid && (!last || s.opts.closeAfter)) {
+          const left = await this.closeClient(s, tr, knownPids);
+          if (left.length) knownPids = knownPids.concat(left);
+        }
+        if (!ok) {
+          if (runsWanted > 1 && i < runsWanted - 1) this.log('Серия замеров прервана: запуск не завершился успешно', 'warn');
+          break;
+        }
       }
-      const tr = s.tracker.result();
-      runs.push({ tr, knownPids: knownPids.slice() });
-      const ok = ['ready', 'manual', 'timeout'].includes(tr.status);
-      if (runsWanted > 1 && tr.cleanMs !== null) this.log(`Запуск ${i + 1}: ${(tr.cleanMs / 1000).toFixed(1)} с`);
-      const last = i === runsWanted - 1 || !ok;
-      if (ok && tr.mainPid && (!last || s.opts.closeAfter)) {
-        const left = await this.closeClient(s, tr, knownPids);
-        if (left.length) knownPids = knownPids.concat(left);
-      }
-      if (!ok) {
-        if (runsWanted > 1 && i < runsWanted - 1) this.log('Серия замеров прервана: запуск не завершился успешно', 'warn');
-        break;
-      }
+    } finally {
+      if (s.techlog && s.techlog.status === 'on') await this.techlogOff(s);
     }
     if (s.monitor) s.monitor.stop();
     if (!runs.length) return this.finishCancelled(s);
@@ -299,11 +317,64 @@ class Engine {
       measurement.runs = done2.map((r, k) => ({ n: k + 1, status: r.tr.status, launchAt: r.tr.launchAt, firstWindowMs: r.tr.firstWindowMs, readyMs: r.tr.readyMs, cleanMs: r.tr.cleanMs, userWaitMs: r.tr.userWaitMs, hungMs: r.tr.hungMs, diskReadBytes: r.stats.disk.readBytes, onecIoReadBytes: r.stats.onec.ioReadBytes }));
       measurement.runsWanted = runsWanted;
     }
+    if (s.techlog) measurement.techlog = { status: s.techlog.status, error: s.techlog.error || null, summary: s.techlog.summary || null, file: s.techlog.file || null };
     const result = this.buildResult(s, collect, measurement);
     s.finished = true;
     this.lastResult = result;
     this.saveHistory(result);
     this.emit({ type: 'done', result });
+  }
+
+  // ------------------------------------------------------------------ технологический журнал
+  /** Включить временный технологический журнал для выбранной платформы */
+  async techlogOn(s) {
+    const d = this.lastDiscover || {};
+    if (!this.backend.techlogDir || !s.install || !s.install.bin) return { status: 'unsupported' };
+    const file = s.install.bin + '\\conf\\logcfg.xml';
+    if ((d.logcfg || []).some((f) => String(f.path).toLowerCase() === file.toLowerCase())) {
+      this.log('Технологический журнал уже настроен для этой платформы — временный журнал не включается', 'warn');
+      return { status: 'skipped_exists', file };
+    }
+    const location = this.backend.techlogDir(s.id);
+    const item = { id: 'tl_on', action: 'techlog_on', params: { file, location, userSid: d.userSid || null } };
+    this.log('Включение технологического журнала на время замера…');
+    let r = null;
+    try { r = (await this.backend.fix([item], false))[0]; } catch (e) { r = { ok: false, error: e.message }; }
+    if ((!r || !r.ok) && !d.isAdmin && !/TECHLOG_EXISTS/.test((r && r.error) || '')) {
+      this.log('Для записи в каталог платформы нужны права администратора — подтвердите запрос Windows');
+      try { r = (await this.backend.fix([item], true))[0]; } catch (e) { r = { ok: false, error: e.message }; }
+    }
+    if (!r || !r.ok) {
+      this.log('Технологический журнал не включён: ' + ((r && r.error) || 'ошибка'), 'warn');
+      return { status: 'failed', file, error: (r && r.error) || 'ошибка' };
+    }
+    this.log('Технологический журнал включён: ' + location);
+    return { status: 'on', file, location, granted: !!(r.result && r.result.granted) };
+  }
+
+  /** Выключить временный журнал, прочитать и разобрать записи */
+  async techlogOff(s) {
+    const tl = s.techlog;
+    const item = { id: 'tl_off', action: 'techlog_off', params: { file: tl.file } };
+    let r = null;
+    try { r = (await this.backend.fix([item], false))[0]; } catch (e) { r = { ok: false, error: e.message }; }
+    if ((!r || !r.ok) && !(this.lastDiscover || {}).isAdmin) {
+      this.log('Для отключения технологического журнала нужны права администратора — подтвердите запрос Windows');
+      try { r = (await this.backend.fix([item], true))[0]; } catch (e) { r = { ok: false, error: e.message }; }
+    }
+    if (!r || !r.ok) this.log(`Не удалось удалить временный ${tl.file} — удалите файл вручную, иначе журнал продолжит записываться`, 'warn');
+    else this.log('Технологический журнал отключён');
+    try {
+      const files = await this.backend.readTechlog(tl.location);
+      tl.summary = summarizeTechlog(files);
+      tl.status = 'ok';
+      this.log(`Технологический журнал: ${tl.summary.records} записей в ${tl.summary.files} файлах`);
+    } catch (e) {
+      tl.status = 'failed';
+      tl.error = 'чтение журнала: ' + e.message;
+    }
+    try { if (this.backend.removeDir) await this.backend.removeDir(tl.location); } catch (e) { /* ignore */ }
+    return tl;
   }
 
   /** Закрыть клиент 1С после замера; вернуть PID процессов, которые не удалось завершить */

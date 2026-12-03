@@ -30,6 +30,66 @@ function Remove-Tree([string]$path) {
     return @{ freed = $freed; failed = $failed }
 }
 
+# Temporary technological log for one measurement. The file is created in the platform
+# conf directory (may require elevation); the measuring user gets FullControl on this single
+# file so it can be removed later without a second elevation prompt.
+function Action-TechLogOn($p) {
+    $file = [string]$p.file
+    if (-not $file) { throw 'file is required' }
+    if ((Test-Path -LiteralPath $file) -and -not $p.force) { throw 'logcfg.xml already exists (TECHLOG_EXISTS)' }
+    $loc = [string]$p.location
+    if (-not $loc) { throw 'location is required' }
+    $dir = Split-Path $file -Parent
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    $dur = 2000
+    if ($p.minDuration) { $dur = [int]$p.minDuration }
+    $esc = [Security.SecurityElement]::Escape($loc)
+    $xml = @(
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<!-- 1C-Doktor temporary technological log: removed automatically after the measurement -->',
+        '<config xmlns="http://v8.1c.ru/v8/tech-log">',
+        ('  <log location="' + $esc + '" history="2">'),
+        '    <event><eq property="name" value="EXCP"/></event>',
+        '    <event><eq property="name" value="LIC"/></event>',
+        '    <event><eq property="name" value="CONN"/></event>',
+        '    <event><eq property="name" value="SESN"/></event>',
+        '    <event><eq property="name" value="ATTN"/></event>',
+        '    <event><eq property="name" value="QERR"/></event>',
+        '    <event><eq property="name" value="VRSREQUEST"/></event>',
+        '    <event><eq property="name" value="VRSRESPONSE"/></event>',
+        ('    <event><eq property="name" value="SCALL"/><ge property="duration" value="' + [int]($dur / 4) + '"/></event>'),
+        ('    <event><eq property="name" value="CALL"/><ge property="duration" value="' + $dur + '"/></event>'),
+        ('    <event><eq property="name" value="DBV8DBENG"/><ge property="duration" value="' + $dur + '"/></event>'),
+        ('    <event><eq property="name" value="SDBL"/><ge property="duration" value="' + $dur + '"/></event>'),
+        '    <property name="all"/>',
+        '  </log>',
+        '</config>'
+    ) -join "`r`n"
+    [IO.File]::WriteAllText($file, $xml, (New-Object Text.UTF8Encoding($true)))
+    $granted = $false
+    if ($p.userSid) {
+        try {
+            $acl = Get-Acl -LiteralPath $file
+            $sid = New-Object Security.Principal.SecurityIdentifier([string]$p.userSid)
+            $rule = New-Object Security.AccessControl.FileSystemAccessRule($sid, 'FullControl', 'Allow')
+            $acl.AddAccessRule($rule)
+            Set-Acl -LiteralPath $file -AclObject $acl
+            $granted = $true
+        } catch {}
+    }
+    return @{ message = "techlog on: $file"; file = $file; granted = $granted }
+}
+
+function Action-TechLogOff($p) {
+    $file = [string]$p.file
+    if (-not (Test-Path -LiteralPath $file)) { return @{ message = 'already removed'; removed = $false } }
+    $text = [IO.File]::ReadAllText($file)
+    if ($text -notmatch '1C-Doktor temporary technological log') { throw 'logcfg.xml was not created by 1C-Doktor' }
+    Remove-Item -LiteralPath $file -Force
+    if ($p.location -and (Test-Path -LiteralPath ([string]$p.location)) -and $p.removeLogs) { Remove-Item -LiteralPath ([string]$p.location) -Recurse -Force -ErrorAction SilentlyContinue }
+    return @{ message = "techlog off: $file"; removed = $true }
+}
+
 function Action-ClearCache($p) {
     if (Test-1CRunning) { throw 'Close all 1C:Enterprise windows before clearing the cache (1C_RUNNING)' }
     $guidRe = '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
@@ -153,6 +213,8 @@ foreach ($item in @($inp.items)) {
             'defender_exclusions' { $res = Action-DefenderExclusions $item.params }
             'disable_techlog'     { $res = Action-DisableTechLog $item.params }
             'set_conf'            { $res = Action-SetConf $item.params }
+            'techlog_on'          { $res = Action-TechLogOn $item.params }
+            'techlog_off'         { $res = Action-TechLogOff $item.params }
             default               { throw "Unknown action: $($item.action)" }
         }
         $r.ok = $true

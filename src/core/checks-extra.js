@@ -239,7 +239,7 @@ function analyzeExtra({ c, d, selBase, selInstall, bases, add, param }) {
         add({ id: 'disk.ssd_wear', category: 'disk', severity: 'warning', impact: 'high', title: `SSD ${dk.model || dk.id} изношен на ${dk.wear}%`,
           details: 'Изношенный SSD работает медленнее и может перейти в режим «только чтение».', recommendation: 'Запланируйте замену накопителя.' });
       }
-      if (dk.temperature >= 65) {
+      if (dk.temperature >= (/hdd/i.test(dk.media || '') ? 55 : 75)) {
         add({ id: 'disk.hot', category: 'disk', severity: 'warning', impact: 'medium', title: `Диск ${dk.model || dk.id} перегревается: ${dk.temperature} °C`,
           details: 'При перегреве SSD снижают скорость (троттлинг).', recommendation: 'Улучшите охлаждение корпуса или установите радиатор на NVMe-накопитель.' });
       }

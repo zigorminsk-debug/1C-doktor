@@ -233,6 +233,60 @@ function analyzeLaunchDeep(m, st, c, selBase, add, param) {
   }
 }
 
+/** Выводы по технологическому журналу, записанному во время замера */
+function analyzeTechlog(m, add, param) {
+  const tl = m.techlog;
+  if (!tl) return;
+  const G = 'Технологический журнал';
+  if (tl.status === 'skipped_exists') { param(G, 'Состояние', 'не включался: журнал уже настроен для этой платформы'); return; }
+  if (tl.status === 'unsupported') return;
+  if (tl.status === 'failed' || !tl.summary) {
+    add({ id: 'tl.failed', category: 'launch', severity: 'info', title: 'Технологический журнал не удалось включить',
+      details: tl.error || '', recommendation: 'Запустите 1С-Доктор от имени администратора или подтвердите запрос контроля учётных записей.' });
+    return;
+  }
+  const x = tl.summary;
+  param(G, 'Записей', `${x.records} в ${x.files} файлах`);
+  for (const [ev, v] of Object.entries(x.byEvent || {}).sort((a, b) => b[1].totalMs - a[1].totalMs).slice(0, 10)) param(G, `Событие ${ev}`, `${v.count} шт., суммарно ${fmtMs(v.totalMs)}, максимум ${fmtMs(v.maxMs)}`);
+  if (!x.records) {
+    add({ id: 'tl.empty', category: 'launch', severity: 'info', title: 'Технологический журнал не записал событий',
+      details: 'Платформа не прочитала временную настройку журнала (например, используется другой каталог конфигурационных файлов в conf.cfg) или за время запуска не было медленных операций и ошибок.' });
+    return;
+  }
+  const lic = x.license || {};
+  const licBad = (lic.texts || []).some((t) => /не обнаружен|не найден|not found|ошибк|error/i.test(t));
+  if (lic.maxMs >= 1000 || licBad) {
+    add({ id: 'tl.license', category: 'license', severity: lic.maxMs >= 3000 ? 'warning' : 'info', impact: lic.maxMs >= 3000 ? 'high' : 'medium',
+      title: `Получение лицензии при запуске: ${fmtMs(lic.totalMs)}`,
+      details: (lic.texts || []).slice(0, 3).join('; ') || 'Платформа долго искала лицензию.',
+      recommendation: 'Если используются программные лицензии — отключите поиск аппаратных ключей (UseHwLicenses=0); если сервер лицензий — укажите его адрес явно (nethasp.ini) и проверьте доступность.' });
+  }
+  const sc = x.serverCalls || {};
+  if (sc.totalMs >= 2000) {
+    const share = m.cleanMs ? sc.totalMs / m.cleanMs : 0;
+    add({ id: 'tl.server_calls', category: 'launch', severity: share >= 0.3 ? 'warning' : 'info', impact: share >= 0.3 ? 'high' : 'medium',
+      title: `Вызовы сервера при запуске: ${sc.count} шт., суммарно ${fmtMs(sc.totalMs)}${share ? ` (${Math.round(share * 100)}% времени запуска)` : ''}`,
+      details: 'Самые долгие: ' + (x.slowCalls || []).slice(0, 5).map((c) => `${fmtMs(c.ms)} — ${c.where || c.event}`).join('; '),
+      recommendation: 'Долгие вызовы выполняет код конфигурации при старте (обработчики «ПриНачалеРаботыСистемы», формы начальной страницы, обновление). Уберите тяжёлые формы с начальной страницы; если долгие вызовы в типовых модулях — проверьте производительность сервера 1С и СУБД или передайте список разработчику.' });
+  }
+  if (x.dbMs >= 2000) {
+    add({ id: 'tl.slow_queries', category: 'launch', severity: 'warning', impact: 'medium',
+      title: `Медленные запросы к базе при запуске: суммарно ${fmtMs(x.dbMs)}`,
+      details: (x.slowQueries || []).slice(0, 4).map((q) => `${fmtMs(q.ms)} — ${q.where || q.event}${q.sql ? ': ' + q.sql : ''}`).join('; '),
+      recommendation: 'Для файловой базы: тестирование и исправление (сжатие таблиц), перенос базы на SSD. Для серверной: обновление статистики и индексов в СУБД. Уберите со стартовой страницы списки с тяжёлыми отборами и сортировками.' });
+  }
+  if (x.exceptionCount) {
+    add({ id: 'tl.exceptions', category: 'launch', severity: x.exceptionCount >= 5 ? 'warning' : 'info', impact: 'medium',
+      title: `Ошибки (исключения) во время запуска: ${x.exceptionCount}`,
+      details: (x.exceptions || []).slice(0, 5).map((e) => `${e.count > 1 ? e.count + '× ' : ''}${e.descr}`).join('; '),
+      recommendation: 'Ошибки при старте часто сопровождаются повторными попытками и ожиданием (подключение к интернет-сервисам, недоступные пути, права). Устраните причины или отключите неиспользуемые интеграции.' });
+  }
+  if ((x.http || {}).totalMs >= 3000) {
+    add({ id: 'tl.http', category: 'launch', severity: 'info', impact: 'medium', title: `HTTP-запросы во время запуска: ${fmtMs(x.http.totalMs)}`,
+      details: `Запросов: ${x.http.count}.`, recommendation: 'Проверьте скорость веб-сервера публикации и прокси.' });
+  }
+}
+
 /** Покрыт ли путь исключениями антивируса (префикс, поддержка * и %VAR%) */
 function isPathExcluded(path, exclusions, paths) {
   const p = lower(trimSlash(path));
@@ -410,6 +464,7 @@ function analyze(input) {
     }
 
     analyzeLaunchDeep(m, st, c, selBase, add, param);
+    analyzeTechlog(m, add, param);
   }
 
   // ======================== СИСТЕМА ========================

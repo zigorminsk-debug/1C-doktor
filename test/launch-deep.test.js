@@ -89,3 +89,53 @@ test('серия из 3 запусков в демо-режиме', { timeout: 9
   assert.ok(m.endpoints.find((e) => e.rp === 475 && e.states.includes('SynSent')), 'демо: попытка подключения к серверу ключей');
   assert.ok(logs.some((x) => /Запуск 2 из 3/.test(x)));
 });
+
+test('технологический журнал: разбор записей с кавычками и многострочными значениями', () => {
+  const { parseTechlogText, summarizeTechlog } = require('../src/core/techlog');
+  const text = '\ufeff12:01.123456-2500000,SCALL,1,process=1cv8c,Context=\'Модуль.Функция,\nстрока 2\',Usr=Иванов\r\n' +
+    '12:02.000001-0,EXCP,1,Descr="Ошибка ""в кавычках"", с запятой"\r\n' +
+    '12:03.500000-1500000,LIC,2,Txt=\'Лицензия не обнаружена\'\r\n';
+  const recs = parseTechlogText(text, '26120312');
+  assert.strictEqual(recs.length, 3);
+  assert.strictEqual(recs[0].props.Context, 'Модуль.Функция,\nстрока 2');
+  assert.strictEqual(recs[0].props.Usr, 'Иванов');
+  assert.strictEqual(recs[1].props.Descr, 'Ошибка "в кавычках", с запятой');
+  assert.strictEqual(recs[2].durationUs, 1500000);
+  const sum = summarizeTechlog([{ name: '1cv8c_1/26120312.log', text }]);
+  assert.strictEqual(sum.serverCalls.totalMs, 2500);
+  assert.strictEqual(sum.license.maxMs, 1500);
+  const r = analyze({ discover: {}, collect: {}, measurement: { status: 'ready', cleanMs: 6000, readyMs: 6000, firstWindowMs: 2000, userWaitMs: 0, stats: {}, techlog: { status: 'ok', summary: sum } }, context: {}, bases: [] });
+  const ids = r.findings.map((f) => f.id);
+  for (const id of ['tl.license', 'tl.server_calls', 'tl.exceptions']) assert.ok(ids.includes(id), id);
+});
+
+test('технологический журнал в замере (демо): включение, разбор, отключение', { timeout: 60000 }, async () => {
+  const backend = new DemoBackend({ speed: 5 });
+  const calls = [];
+  const origFix = backend.fix.bind(backend);
+  backend.fix = async (items, elevated) => { calls.push(...items.map((i) => i.action + (elevated ? ':elevated' : ''))); return origFix(items, elevated); };
+  const engine = new Engine({ backend, store: memStore(), appVersion: 't' });
+  const d = await engine.discover();
+  const buh = d.bases.find((b) => b.type === 'file' && !b.path.startsWith('\\\\'));
+  const result = await new Promise((resolve, reject) => {
+    engine.emit = (ev) => { if (ev.type === 'done') resolve(ev.result); if (ev.type === 'error') reject(new Error(ev.message)); };
+    engine.startDiagnostics({ baseKey: buh.key, techlog: true }).catch(reject);
+  });
+  assert.deepStrictEqual(calls, ['techlog_on', 'techlog_off']);
+  assert.strictEqual(result.measurement.techlog.status, 'ok');
+  const ids = result.analysis.findings.map((f) => f.id);
+  for (const id of ['tl.license', 'tl.server_calls', 'tl.slow_queries', 'tl.exceptions']) assert.ok(ids.includes(id), id);
+});
+
+test('оставшийся временный logcfg.xml удаляется при следующем запуске программы', async () => {
+  const backend = new DemoBackend({ speed: 20 });
+  const origDiscover = backend.discover.bind(backend);
+  backend.discover = async () => { const d = await origDiscover(); d.logcfg = [{ path: 'C:\\x\\conf\\logcfg.xml', text: '<!-- 1C-Doktor temporary technological log: removed automatically -->' }]; return d; };
+  const seen = [];
+  const origFix = backend.fix.bind(backend);
+  backend.fix = async (items, el) => { seen.push(...items); return origFix(items, el); };
+  const engine = new Engine({ backend, store: memStore(), appVersion: 't' });
+  const r = await engine.discover();
+  assert.strictEqual(seen[0].action, 'techlog_off');
+  assert.strictEqual(r.discover.logcfg.length, 0);
+});

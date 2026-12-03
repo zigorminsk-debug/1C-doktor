@@ -188,6 +188,7 @@
       timeoutSec: Number($('#timeoutSec').value) || 240,
       closeAfter: $('#closeAfter').checked,
       runs: Number($('#runs').value) || 1,
+      techlog: $('#techlog').checked,
     };
     if (key === '__custom') {
       opts.customPath = $('#customPath').value.trim();
