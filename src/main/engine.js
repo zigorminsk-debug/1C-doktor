@@ -92,7 +92,8 @@ class Engine {
   // ------------------------------------------------------------------ diagnostics
   async startDiagnostics(opts) {
     if (this.session && !this.session.finished) throw new Error('Диагностика уже выполняется');
-    if (!this.lastDiscover) await this.discover();
+    // всегда свежие данные: после исправлений настройки (conf.cfg, logcfg.xml) могли измениться
+    await this.discover();
     const { base, install, client } = this.resolveTarget(opts);
     if (!base) throw new Error('Выберите информационную базу');
     if (!install) throw new Error('Не найдена установленная платформа 1С:Предприятие 8');
@@ -218,7 +219,7 @@ class Engine {
   }
 
   async checkOnly(opts) {
-    if (!this.lastDiscover) await this.discover();
+    await this.discover();
     const { base, install, client } = this.resolveTarget(opts || {});
     this.stage('collect', 'Сбор и проверка параметров системы и 1С');
     const collect = await this.collect(base);

@@ -627,7 +627,7 @@ function analyze(input) {
   for (const f of findings) score *= 1 - (((PENALTY[f.severity] || {})[f.impact || 'low']) || 0);
   if (m && m.cleanMs) score *= Math.max(0.6, 1 - Math.max(0, m.cleanMs / 1000 - 10) * 0.012);
   score = Math.max(0, Math.min(100, Math.round(score)));
-  const grade = score >= 85 ? 'Отлично' : score >= 70 ? 'Хорошо' : score >= 50 ? 'Удовлетворительно' : 'Плохо';
+  const grade = score >= 85 ? 'Отлично' : score >= 70 ? 'Хорошо' : score >= 50 ? 'Средне' : 'Плохо';
   const counts = { critical: 0, warning: 0, info: 0, ok: 0 };
   for (const f of findings) counts[f.severity]++;
   const fixable = findings.filter((f) => f.fix && f.severity !== 'ok');

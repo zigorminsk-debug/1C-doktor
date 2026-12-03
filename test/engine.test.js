@@ -37,8 +37,8 @@ test('полный цикл в демо-режиме: замер → анали�
   assert.ok(res.every((x) => x.ok));
   assert.strictEqual(engine.getHistory()[0].fixes.length, fixes.length);
 
-  await engine.discover();
   const r2 = await runOnce(engine, { baseKey: buh.key });
+  assert.ok(!r2.analysis.findings.find((f) => f.id === 'platform.techlog'), 'настройки перечитаны после исправлений');
   assert.ok(r2.measurement.cleanMs < r1.measurement.cleanMs, `${r2.measurement.cleanMs} < ${r1.measurement.cleanMs}`);
   assert.ok(r2.analysis.score > r1.analysis.score);
   assert.strictEqual(engine.getHistory().length, 2);

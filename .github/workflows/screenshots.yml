@@ -8,7 +8,8 @@ on:
     branches: ['**']
     paths:
       - 'src/renderer/**'
-      - 'src/main/screenshots.js'
+      - 'src/core/**'
+      - 'src/main/**'
       - '.github/workflows/screenshots.yml'
   workflow_dispatch:
 
