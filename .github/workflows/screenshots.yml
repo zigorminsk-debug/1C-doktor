@@ -59,5 +59,6 @@ jobs:
           git add docs/screenshots
           if git diff --cached --quiet; then echo "no changes"; exit 0; fi
           git commit -m "docs: обновлены скриншоты интерфейса [skip release]"
+          git checkout -- .
           git pull --rebase origin "${GITHUB_REF_NAME}"
           git push origin "HEAD:${GITHUB_REF_NAME}"
