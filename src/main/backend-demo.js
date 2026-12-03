@@ -272,14 +272,14 @@ class DemoBackend {
     await this.delay(elevated ? 1500 : 700);
     return items.map((i) => {
       if (i.action === 'restore') {
-        for (const st of (i.params && i.params.steps) || []) if (st.kind === 'demo') this.applied.delete(st.action);
+        for (const st of (i.params && i.params.steps) || []) if (st.demo) this.applied.delete(st.demo);
         return { id: i.id, action: i.action, ok: true, result: { message: 'demo restore' } };
       }
       this.applied.add(i.action);
       if (i.action === 'mssql_config') { this.serverFixes = this.serverFixes || []; this.serverFixes.push(i.params || {}); }
       if (i.action === 'clear_cache') this.cacheCleared = true;
       const result = { message: 'demo' };
-      if (DEMO_UNDOABLE.has(i.action)) result.undo = [{ kind: 'demo', action: i.action }];
+      if (DEMO_UNDO[i.action]) result.undo = DEMO_UNDO[i.action](i.params || {}).map((st) => Object.assign(st, { demo: i.action }));
       if (DEMO_REBOOT.has(i.action)) result.reboot = true;
       return { id: i.id, action: i.action, ok: true, result };
     });
@@ -287,7 +287,18 @@ class DemoBackend {
 }
 
 // действия, которые в настоящем fix.ps1 возвращают шаги отката
-const DEMO_UNDOABLE = new Set(['power_high', 'defender_exclusions', 'sysmain_on', 'tcp_autotuning', 'ntfs_lastaccess', 'power_throttling_off', 'dnscache_on', 'fast_startup_off', 'nic_power']);
+// (те же виды шагов, что в fix.ps1; поле demo — какое действие отменить в имитации)
+const DEMO_UNDO = {
+  power_high: () => [{ kind: 'powerplan', guid: '381b4222-f694-41f0-9685-ff5bb260df2e' }],
+  defender_exclusions: (p) => [{ kind: 'defender', paths: p.paths || [], processes: p.processes || [] }],
+  sysmain_on: () => [{ kind: 'service', name: 'SysMain', startType: 'Disabled', running: false }, { kind: 'reg', id: 'prefetcher', value: 0 }],
+  tcp_autotuning: () => [{ kind: 'tcp', level: 'disabled' }],
+  ntfs_lastaccess: () => [{ kind: 'lastaccess', value: 2 }],
+  power_throttling_off: () => [{ kind: 'reg', id: 'powerThrottling', value: null }],
+  dnscache_on: () => [{ kind: 'reg', id: 'dnscache', value: 4 }],
+  fast_startup_off: () => [{ kind: 'reg', id: 'hiberboot', value: 1 }],
+  nic_power: (p) => (p.adapters || []).flatMap((a) => [{ kind: 'nic_turnoff', adapter: a, state: 'Enabled' }, { kind: 'nic_prop', adapter: a, keyword: '*EEE', value: '1' }]),
+};
 const DEMO_REBOOT = new Set(['ntfs_lastaccess', 'power_throttling_off']);
 
 module.exports = { DemoBackend };

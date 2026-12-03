@@ -640,15 +640,21 @@
   }
   // журнал изменений настроек Windows с откатом
   const STEP_TEXT = {
-    reg: (st) => ({ prefetcher: 'Prefetch', powerThrottling: 'регулирование мощности', hiberboot: 'быстрый запуск Windows', dnscache: 'служба DNS-клиента' }[st.id] || st.id) + (st.value === null || st.value === undefined ? ' — значение по умолчанию' : ` = ${st.value}`),
+    reg: (st) => {
+      const v = st.value === null || st.value === undefined ? null : Number(st.value);
+      if (st.id === 'hiberboot') return `быстрый запуск Windows: ${v === 1 ? 'включён' : v === 0 ? 'выключен' : 'по умолчанию'}`;
+      if (st.id === 'powerThrottling') return `регулирование мощности: ${v === 1 ? 'отключено' : 'по умолчанию (включено)'}`;
+      if (st.id === 'dnscache') return `служба DNS-клиента: ${({ 2: 'автоматически', 3: 'вручную', 4: 'отключена' })[v] || 'тип запуска ' + v}`;
+      if (st.id === 'prefetcher') return `Prefetch: ${v === 0 ? 'отключён' : v === 3 ? 'включён' : 'режим ' + v}`;
+      return `${st.id} = ${v === null ? 'по умолчанию' : v}`;
+    },
     service: (st) => `служба ${st.name}: запуск «${({ Automatic: 'автоматически', Manual: 'вручную', Disabled: 'отключена' })[st.startType] || st.startType}»`,
-    tcp: (st) => `автонастройка TCP: ${st.level}`,
-    lastaccess: (st) => `время доступа NTFS: режим ${st.value}`,
+    tcp: (st) => `автонастройка TCP: ${({ disabled: 'отключена', highlyrestricted: 'сильно ограничена', restricted: 'ограничена', normal: 'обычная', experimental: 'экспериментальная' })[st.level] || st.level}`,
+    lastaccess: (st) => `время доступа NTFS: ${({ 0: 'обновляется', 1: 'не обновляется', 2: 'обновляется (управляет система)', 3: 'не обновляется (управляет система)' })[st.value] || 'режим ' + st.value}`,
     nic_turnoff: (st) => `«${st.adapter}»: разрешить отключение для экономии энергии`,
-    nic_prop: (st) => `«${st.adapter}»: ${st.keyword} = ${st.value}`,
+    nic_prop: (st) => `«${st.adapter}»: ${({ '*EEE': 'Energy Efficient Ethernet', EnableGreenEthernet: 'Green Ethernet', AdvancedEEE: 'Advanced EEE', GigaLite: 'GigaLite', PowerSavingMode: 'режим энергосбережения', EEELinkAdvertisement: 'EEE' })[st.keyword] || st.keyword} ${st.value === '0' ? 'выкл.' : 'вкл.'}`,
     powerplan: () => 'прежний план электропитания',
     defender: (st) => `удалить добавленные исключения Защитника (${(st.paths || []).length + (st.processes || []).length})`,
-    demo: () => 'прежнее состояние (демо)',
   };
   const stepText = (st) => (STEP_TEXT[st.kind] ? STEP_TEXT[st.kind](st) : st.kind);
   async function loadChanges() {
