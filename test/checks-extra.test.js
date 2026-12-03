@@ -83,3 +83,52 @@ test('SMART, TRIM, память, терминальный сервер, конт
   const allowed = run({ defenderExtra: { controlledFolderAccess: 1, allowedApps: ['C:\\Program Files\\1cv8\\8.3.24.1548\\bin\\1cv8c.exe'] } });
   assert.ok(!get(allowed, 'av.cfa'));
 });
+
+test('индексирование Windows Search: правила области и атрибут «не индексировать»', () => {
+  const { isIndexed } = require('../src/core/checks-extra');
+  const rules = [
+    { url: 'file:///C:\\Users\\*', include: true, kind: 'DefaultRules' },
+    { url: 'file:///C:\\Users\\*\\AppData\\*', include: false, kind: 'DefaultRules' },
+    { url: 'file:///D:\\', include: true, kind: 'WorkingSetRules' },
+    { url: 'file:///D:\\Bases\\Old\\', include: false, kind: 'WorkingSetRules' },
+  ];
+  assert.ok(isIndexed('C:\\Users\\buh\\Documents\\1C\\Buh', rules).include);
+  assert.ok(!isIndexed('C:\\Users\\buh\\AppData\\Local\\1C\\1cv8', rules).include);
+  assert.ok(isIndexed('D:\\Bases\\Buh', rules).include);
+  assert.ok(!isIndexed('D:\\Bases\\Old\\Base', rules).include);
+  assert.ok(!isIndexed('E:\\Base', rules).include);
+  const r = run({ searchIndex: { service: 'Running', rules, paths: [
+    { path: 'D:\\Bases\\Buh', role: 'base', exists: true, notIndexed: false },
+    { path: 'D:\\Bases\\Zup', role: 'base', exists: true, notIndexed: true },
+    { path: 'C:\\Users\\buh\\AppData\\Local\\1C\\1cv8', role: 'cache', exists: true, notIndexed: false },
+  ] } });
+  const f = get(r, 'sys.search_indexing');
+  assert.ok(f);
+  assert.deepStrictEqual(f.fix.params.paths, ['D:\\Bases\\Buh']);
+  assert.ok(!get(run({ searchIndex: { service: 'Stopped', rules, paths: [{ path: 'D:\\Bases\\Buh', role: 'base', exists: true }] } }), 'sys.search_indexing'));
+});
+
+test('IFEO: отладчик, page heap, защита от эксплойтов; батарея', () => {
+  const r = run({ exploit: { ifeo: [
+    { exe: '1cv8c.exe', values: ['Debugger'], debugger: 'C:\\x\\evil.exe', globalFlag: '' },
+    { exe: '1cv8.exe', values: ['GlobalFlag', 'MitigationOptions'], globalFlag: '0x02000000', enabled: ['StrictHandle.Enable', 'Dep.Enable'] },
+  ] }, power: { hasBattery: true, onBattery: true, batteryPercent: 15 } });
+  assert.strictEqual(get(r, 'platform.ifeo_debugger').severity, 'critical');
+  assert.strictEqual(get(r, 'platform.ifeo_globalflag').severity, 'warning');
+  assert.match(get(r, 'platform.exploit_mitigation').details, /StrictHandle\.Enable/);
+  assert.doesNotMatch(get(r, 'platform.exploit_mitigation').details, /Dep\.Enable/);
+  assert.match(get(r, 'sys.on_battery').details, /15%/);
+  assert.ok(!get(run({ power: { hasBattery: true, onBattery: false } }), 'sys.on_battery'));
+});
+
+test('ibases.v8i: неполная версия, аутентификация ОС при недоступном контроллере домена', () => {
+  const v8i = parseIbases('[X]\r\nConnect=Srvr="s";Ref="r";\r\nVersion=8.3\r\nWA=1\r\n', 'user');
+  assert.strictEqual(v8i[0].wa, '1');
+  const base = v8i[0];
+  const d = { installs: [{ version: '8.3.24.1548' }, { version: '8.3.25.1286' }] };
+  const r = analyze({ discover: d, collect: { time: { domain: true, dc: { name: 'DC1', ok: false, error: 'timeout' }, checks: [] } }, measurement: null, context: { base }, bases: [base] });
+  assert.ok(get(r, 'platform.version_mask'));
+  assert.ok(get(r, 'platform.wa_dc_unreachable'));
+  const ok = analyze({ discover: d, collect: { time: { domain: true, dc: { name: 'DC1', ok: true } } }, measurement: null, context: { base: Object.assign({}, base, { version: '8.3.25.1286', wa: '0' }) }, bases: [] });
+  assert.ok(!get(ok, 'platform.version_mask') && !get(ok, 'platform.wa_dc_unreachable'));
+});

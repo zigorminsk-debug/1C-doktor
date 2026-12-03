@@ -440,6 +440,7 @@ class Engine {
       timeRefs: base && base.type === 'server' && serverHost(base.server) ? [serverHost(base.server)] : [],
       uncPaths: uncPathsFor(d, this.lastBases, base),
       rac: racFor(d, base),
+      indexPaths: indexPathsFor(this.lastBases, base),
     });
   }
 
@@ -641,6 +642,15 @@ function uncPathsFor(d, bases, sel) {
   return out.slice(0, 20);
 }
 
+/** Локальные каталоги файловых баз — для проверки индексирования Windows Search */
+function indexPathsFor(bases, sel) {
+  const out = [];
+  const add = (b) => { if (b && b.type === 'file' && b.path && !/^\\\\/.test(b.path) && !out.some((x) => x.path.toLowerCase() === b.path.toLowerCase())) out.push({ path: b.path, role: 'base', name: b.name }); };
+  add(sel);
+  for (const b of bases || []) add(b);
+  return out.slice(0, 15);
+}
+
 /** rac.exe выбранной платформы и сервер выбранной базы — для сверки версии сервера 1С */
 function racFor(d, base) {
   if (!base || base.type !== 'server') return null;
@@ -652,4 +662,4 @@ function racFor(d, base) {
 
 function delay(ms) { return new Promise((r) => setTimeout(r, ms)); }
 
-module.exports = { Engine, normalizeId, serverHost, uncPathsFor };
+module.exports = { Engine, normalizeId, serverHost, uncPathsFor, indexPathsFor };

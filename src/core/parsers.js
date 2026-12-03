@@ -82,6 +82,7 @@ function parseIbases(text, source) {
         app: (b.props.app || 'Auto'),
         version: b.props.version || '',
         speed: b.props.clientconnectionspeed || '',
+        wa: b.props.wa === undefined ? '' : b.props.wa,
         appArch: b.props.apparch || '',
         source: source || 'user',
         connect: b.props.connect || '',

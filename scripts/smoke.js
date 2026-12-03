@@ -44,6 +44,7 @@ const notice = (text, quiet) => { console.log(text); if (gha && !quiet) console.
     ],
     techLogDirs: [tmp],
     platformPaths: [path.join(jLink, '8.3.99.1')],
+    indexPaths: [{ path: fileBase, role: 'base' }],
   }, 300000);
   assert.ok(c.os && c.os.totalMemMB > 0, 'os.totalMemMB');
   assert.ok(c.cpu && c.cpu.logical > 0, 'cpu.logical');
@@ -57,6 +58,10 @@ const notice = (text, quiet) => { console.log(text); if (gha && !quiet) console.
   for (const k of ['printers', 'proxy', 'time', 'netFolders', 'smb', 'events', 'smart', 'memoryModules', 'sessions']) assert.ok(c[k], 'collect.' + k);
   assert.ok(Array.isArray(c.time.checks) && c.time.checks.length, 'time.checks');
   assert.ok(c.memoryModules.modules.length > 0, 'memoryModules.modules');
+  assert.ok(c.searchIndex && Array.isArray(c.searchIndex.rules), 'collect.searchIndex');
+  assert.ok((c.searchIndex.paths || []).some((x) => x.role === 'base' && x.exists && typeof x.notIndexed === 'boolean'), 'searchIndex: база найдена');
+  assert.ok(c.exploit && Array.isArray(c.exploit.ifeo), 'collect.exploit');
+  notice('extra2: ' + JSON.stringify({ searchIndex: c.searchIndex, exploit: c.exploit, power: c.power, dc: c.time.dc }).slice(0, 3500));
   notice('extra: ' + JSON.stringify({ printers: c.printers, proxy: c.proxy, time: c.time, netFolders: c.netFolders, smb: c.smb, events: c.events, smart: c.smart, memoryModules: c.memoryModules, sessions: c.sessions, defenderExtra: c.defenderExtra, errors: c.errors }).slice(0, 3500));
   const fb = c.bases.find((b) => b.id === 'a');
   assert.strictEqual(fb.exists, true, 'файловая база найдена (путь с кириллицей и пробелами)');
@@ -198,7 +203,6 @@ const notice = (text, quiet) => { console.log(text); if (gha && !quiet) console.
     fs.mkdirSync(path.dirname(foreign), { recursive: true });
     fs.writeFileSync(foreign, '<config/>');
     const off = await ps.runJson('fix.ps1', { items: [{ id: 'off', action: 'techlog_off', params: { file: tlFile } }, { id: 'f', action: 'techlog_off', params: { file: foreign } }] }, 60000);
-    notice('off: ' + JSON.stringify(off));
     assert.ok(off[0].ok && !fs.existsSync(tlFile), 'techlog_off удалил временный файл');
     assert.ok(fs.existsSync(foreign), 'чужой logcfg.xml не тронут');
     fs.mkdirSync(path.join(tlLoc, '1cv8c_1'), { recursive: true });
@@ -207,6 +211,12 @@ const notice = (text, quiet) => { console.log(text); if (gha && !quiet) console.
     assert.strictEqual(files.length, 1, 'readTechlog');
     await backend.removeDir(tlLoc);
     assert.ok(!fs.existsSync(tlLoc), 'removeDir');
+    const ni = path.join(tmp, 'noindex', 'sub');
+    fs.mkdirSync(ni, { recursive: true });
+    fs.writeFileSync(path.join(ni, 'a.txt'), 'x');
+    const nr = await ps.runJson('fix.ps1', { items: [{ id: 'ni', action: 'not_indexed', params: { paths: [path.dirname(ni)] } }] }, 60000);
+    notice('off: ' + JSON.stringify(off) + '\nnot_indexed: ' + JSON.stringify(nr));
+    assert.ok(nr[0].ok && nr[0].result.items >= 3, 'not_indexed');
   }
 
   step('launch: Start-Process, путь с пробелами и кириллицей');

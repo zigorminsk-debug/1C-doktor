@@ -134,6 +134,17 @@ class DemoBackend {
       smart: { access: false, failurePredicted: false, trimDisabled: false, disks: [{ id: '0', model: 'KINGSTON SA2000M8250G', media: 'SSD', health: 'Healthy' }, { id: '1', model: 'WDC WD10EZEX', media: 'HDD', health: 'Healthy' }] },
       memoryModules: { slots: 2, modules: [{ sizeMB: 8192, speed: 2666, configured: 2666, slot: 'DIMM1', bank: 'BANK 0' }] },
       sessions: { name: 'Console', rdp: false, users: 1, onecProcs: 0, onecWsMB: 0 },
+      searchIndex: {
+        service: 'Running', startType: 'Automatic',
+        rules: [
+          { url: 'file:///C:\\Users\\*', include: true, kind: 'DefaultRules' },
+          { url: 'file:///C:\\Users\\*\\AppData\\*', include: false, kind: 'DefaultRules' },
+          { url: 'file:///D:\\Bases\\', include: true, kind: 'WorkingSetRules' },
+        ],
+        paths: (input.indexPaths || []).map((x) => ({ path: x.path, role: x.role, exists: true, notIndexed: this.applied.has('not_indexed') }))
+          .concat([{ path: 'C:\\Users\\buh\\AppData\\Local\\1C\\1cv8', role: 'cache', exists: true, notIndexed: false }]),
+      },
+      exploit: { ifeo: [], system: { forceRelocate: 'NOTSET', bottomUp: 'NOTSET', dep: 'NOTSET', cfg: 'NOTSET', sehop: 'NOTSET' } },
       defenderExtra: { controlledFolderAccess: 0, allowedApps: [] },
     };
   }

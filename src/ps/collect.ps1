@@ -207,7 +207,11 @@ try {
     try {
         $bat = Get-CimInstance Win32_Battery
         $pp.hasBattery = [bool]$bat
-        if ($bat) { $pp.onBattery = ([int]$bat.BatteryStatus -eq 1) }
+        if ($bat) {
+            $b0 = @($bat)[0]
+            $pp.onBattery = ([int]$b0.BatteryStatus -eq 1)
+            $pp.batteryPercent = [int]$b0.EstimatedChargeRemaining
+        }
     } catch {}
     $result.power = $pp
 } catch {}
@@ -572,6 +576,16 @@ try {
         $tinfo.checks += $n
         if ($n.ok) { break }
     }
+    if ($tinfo.domain) {
+        $dcName = $null
+        if ($env:LOGONSERVER) { $dcName = $env:LOGONSERVER.TrimStart('\') }
+        if ($dcName -and $dcName -ne $env:COMPUTERNAME) {
+            $t = Test-Tcp $dcName 389 2000
+            $tinfo.dc = @{ name = $dcName; ok = [bool]$t.ok; ms = $t.ms; error = $t.error }
+        } else {
+            $tinfo.dc = @{ name = $dcName; ok = $false; cached = $true }
+        }
+    }
     $result.time = $tinfo
 } catch { $result.errors += "time: $($_.Exception.Message)" }
 
@@ -750,6 +764,69 @@ try {
     $mp = Get-MpPreference -ErrorAction Stop
     $result.defenderExtra = @{ controlledFolderAccess = [int]$mp.EnableControlledFolderAccess; allowedApps = @($mp.ControlledFolderAccessAllowedApplications | Where-Object { $_ }) }
 } catch {}
+
+# ---------------- Windows Search indexing of 1C folders ----------------
+try {
+    $ix = @{ service = $null; rules = @(); paths = @() }
+    $svc = Get-Service -Name WSearch -ErrorAction SilentlyContinue
+    if ($svc) { $ix.service = [string]$svc.Status; $ix.startType = [string]$svc.StartType }
+    $rk = 'HKLM:\SOFTWARE\Microsoft\Windows Search\CrawlScopeManager\Windows\SystemIndex'
+    foreach ($kind in 'DefaultRules', 'WorkingSetRules') {
+        foreach ($k in (Get-ChildItem -Path "$rk\$kind" -ErrorAction SilentlyContinue)) {
+            $v = Get-ItemProperty -LiteralPath $k.PSPath -ErrorAction SilentlyContinue
+            if ($v -and $v.URL) { $ix.rules += @{ url = [string]$v.URL; include = ([int]$v.Include -eq 1); kind = $kind } }
+        }
+    }
+    $cand = New-Object System.Collections.ArrayList
+    if ($inp -and $inp.indexPaths) { foreach ($x in ($inp.indexPaths | Select-Object -First 20)) { [void]$cand.Add(@{ path = [string]$x.path; role = [string]$x.role }) } }
+    [void]$cand.Add(@{ path = "$env:LOCALAPPDATA\1C\1cv8"; role = 'cache' })
+    [void]$cand.Add(@{ path = "$env:APPDATA\1C\1cv8"; role = 'settings' })
+    foreach ($c in $cand) {
+        $o = @{ path = $c.path; role = $c.role; exists = $false; notIndexed = $null }
+        if ($c.path -notlike '\\*' -and (Test-Path -LiteralPath $c.path -PathType Container)) {
+            $o.exists = $true
+            try {
+                $di = Get-Item -LiteralPath $c.path -Force
+                $o.notIndexed = [bool]($di.Attributes -band [IO.FileAttributes]::NotContentIndexed)
+                $o.real = Resolve-RealPath $c.path
+            } catch {}
+        }
+        $ix.paths += $o
+    }
+    $result.searchIndex = $ix
+} catch { $result.errors += "searchIndex: $($_.Exception.Message)" }
+
+# ---------------- IFEO / exploit protection for 1C executables ----------------
+try {
+    $ep = @{ ifeo = @(); system = $null }
+    $ifeoRoot = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options'
+    foreach ($exe in '1cv8.exe', '1cv8c.exe', '1cv8s.exe', '1cestart.exe', 'ragent.exe', 'rphost.exe', 'rmngr.exe') {
+        $v = Get-ItemProperty -LiteralPath "$ifeoRoot\$exe" -ErrorAction SilentlyContinue
+        if (-not $v) { continue }
+        $names = @($v.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' } | ForEach-Object { $_.Name })
+        $o = @{ exe = $exe; values = $names; debugger = [string]$v.Debugger; globalFlag = [string]$v.GlobalFlag; mitigation = $null; enabled = @() }
+        if ($v.MitigationOptions) { $o.mitigation = (($v.MitigationOptions | ForEach-Object { $_.ToString('X2') }) -join '') }
+        if ($v.UseFilter) { $o.useFilter = $true }
+        try {
+            $pm = Get-ProcessMitigation -Name $exe -ErrorAction Stop
+            if ($pm) {
+                foreach ($grp in 'Dep', 'Aslr', 'StrictHandle', 'SystemCall', 'ExtensionPoint', 'DynamicCode', 'Cfg', 'BinarySignature', 'FontDisable', 'ImageLoad', 'Payload', 'ChildProcess', 'SEHOP', 'Heap', 'UserShadowStack') {
+                    $g = $pm.$grp
+                    if (-not $g) { continue }
+                    foreach ($pp in $g.PSObject.Properties) {
+                        if ([string]$pp.Value -eq 'ON') { $o.enabled += ($grp + '.' + $pp.Name) }
+                    }
+                }
+            }
+        } catch {}
+        $ep.ifeo += $o
+    }
+    try {
+        $sm = Get-ProcessMitigation -System -ErrorAction Stop
+        $ep.system = @{ forceRelocate = [string]$sm.Aslr.ForceRelocateImages; bottomUp = [string]$sm.Aslr.BottomUp; dep = [string]$sm.Dep.Enable; cfg = [string]$sm.Cfg.Enable; sehop = [string]$sm.SEHOP.Enable }
+    } catch {}
+    $result.exploit = $ep
+} catch { $result.errors += "exploit: $($_.Exception.Message)" }
 
 $result.durationMs = [math]::Round($sw.Elapsed.TotalMilliseconds)
 Write-JsonFile $result $OutFile

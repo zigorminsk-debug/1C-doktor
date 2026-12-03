@@ -18,6 +18,33 @@ function fmtOffset(ms) {
   return `${sign} на ${Math.round(a / 60000)} мин`;
 }
 
+
+/** Правило области индексирования Windows Search («file:///C:\Users\*\AppData\*») → RegExp */
+function ruleRegex(url) {
+  const m = /^file:\/\/\/(.+)$/i.exec(String(url || ''));
+  if (!m) return null;
+  let p = m[1].replace(/\//g, '\\').toLowerCase();
+  if (p.endsWith('\\*')) p = p.slice(0, -2); else if (p.endsWith('*')) p = p.slice(0, -1);
+  p = p.replace(/\\+$/, '');
+  const re = p.split('*').map((x) => x.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('[^\\\\]+');
+  return { re: new RegExp('^' + re + '(\\\\|$)'), weight: p.replace(/\*/g, '').length };
+}
+
+/** Индексируется ли каталог: побеждает самое конкретное правило, пользовательские правила важнее стандартных */
+function isIndexed(path, rules) {
+  const lp = String(path || '').toLowerCase().replace(/\//g, '\\').replace(/\\+$/, '');
+  let best = null;
+  for (const r of rules || []) {
+    const rx = ruleRegex(r.url);
+    if (!rx || !rx.re.test(lp)) continue;
+    const w = rx.weight + (r.kind === 'WorkingSetRules' ? 0.5 : 0);
+    if (!best || w > best.w) best = { w, include: !!r.include, url: r.url };
+  }
+  return best ? best : { include: false, url: null };
+}
+
+const SLOW_MITIGATIONS = /^(StrictHandle|SystemCall|DynamicCode|BinarySignature|ImageLoad|Payload|ChildProcess|UserShadowStack|Heap\.TerminateOnError)/;
+
 function analyzeExtra({ c, d, selBase, selInstall, bases, add, param }) {
   const remoteFile = selBase && selBase.type === 'file' && /^\\\\/.test(selBase.path || '');
   const anyNetFile = remoteFile || (bases || []).some((b) => b.type === 'file' && /^\\\\/.test(b.path || ''));
@@ -176,6 +203,85 @@ function analyzeExtra({ c, d, selBase, selInstall, bases, add, param }) {
     }
   }
 
+  // ---------------- индексирование Windows Search
+  const ix = c.searchIndex;
+  if (ix && ix.service) {
+    param('Система', 'Служба Windows Search', ix.service === 'Running' ? 'работает' : ix.service);
+    if (ix.service === 'Running') {
+      const hits = (ix.paths || []).filter((x) => x.exists && x.notIndexed !== true)
+        .map((x) => Object.assign({}, x, { rule: isIndexed(x.real || x.path, ix.rules) }))
+        .filter((x) => x.rule.include);
+      if (hits.length) {
+        const role = { base: 'база', cache: 'кэш 1С', settings: 'настройки 1С' };
+        const prof = String((d.paths || {}).appData || '').replace(/\\AppData\\Roaming$/i, '').toLowerCase();
+        add({ id: 'sys.search_indexing', category: 'system', severity: 'info', impact: 'medium',
+          title: `Windows Search индексирует папки 1С (${hits.length})`,
+          details: 'Служба индексирования обрабатывает каждый изменённый файл: при работе с базой и кэшем 1С это добавляет нагрузку на диск и процессор и может кратковременно блокировать файлы. Папки: ' +
+            hits.map((x) => `${x.path} (${role[x.role] || x.role})`).join('; '),
+          recommendation: 'Исключите папки из индексирования: «Параметры индексирования → Изменить» или кнопкой ниже (установит атрибут «не индексировать содержимое» для папок и файлов). Закройте 1С перед исправлением.',
+          fix: { action: 'not_indexed', params: { paths: hits.map((x) => x.path) }, admin: hits.some((x) => prof && !x.path.toLowerCase().startsWith(prof)), label: 'Исключить из индексирования', needs1CClosed: true } });
+      }
+    }
+  }
+
+  // ---------------- IFEO и защита от эксплойтов для 1С
+  const ep = c.exploit;
+  if (ep) {
+    for (const e of ep.ifeo || []) {
+      param('Платформа 1С', `Параметры запуска ${e.exe} (IFEO)`, (e.values || []).join(', ') || 'пусто');
+      if (e.debugger) {
+        add({ id: 'platform.ifeo_debugger', category: 'platform', severity: 'critical', impact: 'high', title: `Вместо ${e.exe} запускается другая программа`,
+          details: `В разделе реестра Image File Execution Options\\${e.exe} указан параметр Debugger = «${e.debugger}». Windows при каждом запуске 1С сначала запускает эту программу. Так работают отладчики, но так же действуют и вредоносные программы.`,
+          recommendation: `Если программа вам неизвестна — удалите параметр Debugger в HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\${e.exe} и проверьте компьютер антивирусом.` });
+      }
+      const gf = parseInt(e.globalFlag || '0', e.globalFlag && /^0x/i.test(e.globalFlag) ? 16 : 10) || 0;
+      if (gf) {
+        add({ id: 'platform.ifeo_globalflag', category: 'platform', severity: (gf & 0x02000000) ? 'warning' : 'info', impact: (gf & 0x02000000) ? 'high' : 'medium', title: `Для ${e.exe} включены отладочные флаги Windows (GlobalFlag)`,
+          details: `GlobalFlag = 0x${gf.toString(16)}.` + ((gf & 0x02000000) ? ' Включена проверка кучи (page heap) — 1С работает в разы медленнее и потребляет намного больше памяти.' : ' Отладочные флаги замедляют работу процесса.'),
+          recommendation: 'Если отладка не ведётся — удалите параметр GlobalFlag (или выключите флаги в gflags.exe / Application Verifier).' });
+      }
+      const slow = (e.enabled || []).filter((x) => SLOW_MITIGATIONS.test(x));
+      if (slow.length) {
+        add({ id: 'platform.exploit_mitigation', category: 'antivirus', severity: 'warning', impact: 'medium', title: `Для ${e.exe} включены дополнительные меры защиты от эксплойтов`,
+          details: `Включено: ${slow.join(', ')}. Эти меры проверяют каждую загрузку модуля и системный вызов; 1С загружает сотни модулей и внешние компоненты, поэтому запуск замедляется, а некоторые компоненты могут не работать.`,
+          recommendation: 'Безопасность Windows → Управление приложениями и браузером → Защита от эксплойтов → Параметры программ: удалите или ослабьте правила для 1cv8*.exe (по согласованию со службой безопасности).' });
+      }
+    }
+    if (ep.system && ep.system.forceRelocate) param('Система', 'Принудительный ASLR (защита от эксплойтов)', ep.system.forceRelocate);
+  }
+
+  // ---------------- батарея
+  const pw = c.power || {};
+  if (pw.hasBattery) {
+    param('Система', 'Питание', pw.onBattery ? `от батареи${pw.batteryPercent ? `, заряд ${pw.batteryPercent}%` : ''}` : 'от сети');
+    if (pw.onBattery) {
+      add({ id: 'sys.on_battery', category: 'system', severity: 'warning', impact: 'medium', title: 'Ноутбук работает от батареи',
+        details: 'От батареи Windows снижает частоту процессора и производительность диска, поэтому 1С запускается медленнее, а результаты замера получаются хуже реальных.' + (pw.batteryPercent && pw.batteryPercent <= 20 ? ` Заряд ${pw.batteryPercent}% — включается режим экономии энергии.` : ''),
+        recommendation: 'Подключите зарядное устройство и повторите замер.' });
+    }
+  }
+
+  // ---------------- параметры базы в ibases.v8i
+  if (selBase) {
+    const installs = d.installs || [];
+    const versions = [...new Set(installs.map((i) => i.version).filter(Boolean))];
+    const exact = /^\d+\.\d+\.\d+\.\d+$/.test(selBase.version || '');
+    if (selBase.type === 'server' && !exact && versions.length > 1) {
+      const sv = c.serverVersion && c.serverVersion.version;
+      add({ id: 'platform.version_mask', category: 'platform', severity: 'info', impact: 'low',
+        title: selBase.version ? `В списке баз указана неполная версия платформы «${selBase.version}»` : 'В списке баз не указана версия платформы',
+        details: `Установлено версий платформы: ${versions.length} (${versions.join(', ')}). Без точной версии 1С запускает самую новую подходящую; если она не совпадает с версией сервера, подключение завершится ошибкой или клиент начнёт загружать другую версию с сервера.`,
+        recommendation: `В свойствах базы (Изменить → Дополнительно) укажите версию ${sv || 'сервера 1С'} полностью.` });
+    }
+    if (selBase.wa !== undefined) param('Платформа 1С', 'Аутентификация ОС (WA)', selBase.wa === '0' ? 'выключена' : 'включена');
+    const dc = c.time && c.time.dc;
+    if (c.time && c.time.domain && dc && dc.ok === false && !dc.cached && selBase.wa !== '0') {
+      add({ id: 'platform.wa_dc_unreachable', category: 'network', severity: 'warning', impact: 'medium', title: `Контроллер домена ${dc.name} недоступен`,
+        details: 'Компьютер в домене, а для базы включена аутентификация операционной системы: при запуске 1С проверяет пользователя Windows через контроллер домена и ждёт ответа. Недоступность контроллера также замедляет доступ к сетевым папкам и принтерам.',
+        recommendation: 'Проверьте сеть и DNS (контроллер домена должен быть доступен). Если вход в 1С выполняется по паролю — отключите аутентификацию ОС для базы (параметр WA=0 в строке подключения или «Изменить → Дополнительно»).' });
+    }
+  }
+
   // ---------------- журналы Windows
   const ev = c.events;
   if (ev) {
@@ -301,4 +407,4 @@ function analyzeExtra({ c, d, selBase, selInstall, bases, add, param }) {
   }
 }
 
-module.exports = { analyzeExtra, fmtOffset };
+module.exports = { analyzeExtra, fmtOffset, isIndexed };

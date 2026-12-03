@@ -80,6 +80,27 @@ function Action-TechLogOn($p) {
     return @{ message = "techlog on: $file"; file = $file; granted = $granted }
 }
 
+function Action-NotIndexed($p) {
+    $done = 0; $errors = 0; $dirs = @()
+    foreach ($path in @($p.paths)) {
+        $path = [string]$path
+        if (-not $path -or -not (Test-Path -LiteralPath $path -PathType Container)) { continue }
+        $items = @(Get-Item -LiteralPath $path -Force)
+        $items += @(Get-ChildItem -LiteralPath $path -Recurse -Force -ErrorAction SilentlyContinue | Select-Object -First 200000)
+        foreach ($it in $items) {
+            try {
+                if (-not ($it.Attributes -band [IO.FileAttributes]::NotContentIndexed)) {
+                    $it.Attributes = $it.Attributes -bor [IO.FileAttributes]::NotContentIndexed
+                }
+                $done++
+            } catch { $errors++ }
+        }
+        $dirs += $path
+    }
+    if (-not $dirs.Count) { throw 'no folders found' }
+    return @{ message = "not indexed: $($dirs -join '; ') (items: $done, errors: $errors)"; items = $done; errors = $errors }
+}
+
 function Action-TechLogOff($p) {
     $file = [string]$p.file
     if (-not (Test-Path -LiteralPath $file)) { return @{ message = 'already removed'; removed = $false } }
@@ -215,6 +236,7 @@ foreach ($item in @($inp.items)) {
             'set_conf'            { $res = Action-SetConf $item.params }
             'techlog_on'          { $res = Action-TechLogOn $item.params }
             'techlog_off'         { $res = Action-TechLogOff $item.params }
+            'not_indexed'         { $res = Action-NotIndexed $item.params }
             default               { throw "Unknown action: $($item.action)" }
         }
         $r.ok = $true
