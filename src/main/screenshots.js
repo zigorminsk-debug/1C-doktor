@@ -31,7 +31,7 @@ async function run(win, dir) {
 
   // 1. Главный экран
   await waitFor(`!document.getElementById('startBtn').disabled`);
-  await js(`document.getElementById('user').value = 'Бухгалтер'; true`);
+  await js(`document.getElementById('user').value = 'Бухгалтер'; document.getElementById('closeAfter').checked = true; true`);
   await shot('01-home');
 
   // 2. Мониторинг во время запуска 1С

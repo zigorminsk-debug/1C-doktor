@@ -17,7 +17,7 @@
 
   function fmtSec(ms) {
     const s = ms / 1000;
-    return (s < 10 ? s.toFixed(1) : Math.round(s)) + ' с';
+    return (s < 10 && s % 1 ? s.toFixed(1).replace('.', ',') : Math.round(s)) + ' с';
   }
 
   class LineChart {
@@ -73,17 +73,21 @@
         if (x < l - 1) continue;
         ctx.fillText((rel >= 0 ? '' : '−') + Math.abs(Math.round(rel / 1000)) + ' с', x, h - 6);
       }
-      // markers
-      for (const m of this.markers) {
+      // markers (подписи близких маркеров разносятся по высоте)
+      let lastX = -1e9, row = 0;
+      const sorted = this.markers.slice().sort((a, b) => a.t - b.t);
+      for (const m of sorted) {
         const x = X(m.t);
         if (x < l || x > w - r) continue;
+        row = x - lastX < 70 ? row + 1 : 0;
+        lastX = x;
         ctx.strokeStyle = m.color || '#ffcd1c';
         ctx.setLineDash([4, 4]);
         ctx.beginPath(); ctx.moveTo(x + 0.5, t); ctx.lineTo(x + 0.5, t + ph); ctx.stroke();
         ctx.setLineDash([]);
         ctx.fillStyle = m.color || '#ffcd1c';
         ctx.textAlign = x > w - 90 ? 'right' : 'left';
-        ctx.fillText(m.label, x + (x > w - 90 ? -4 : 4), t + 11);
+        ctx.fillText(m.label, x + (x > w - 90 ? -4 : 4), t + 11 + row * 13);
       }
       if (pts.length < 2) return;
       // series
@@ -130,11 +134,13 @@
         ctx.fillText('Нет замеров запуска', w / 2, h / 2);
         return;
       }
-      const maxV = Math.max(...items.map((i) => i.value), 5000);
-      const top = Math.ceil(maxV / 5000) * 5000;
+      const maxV = Math.max(...items.map((i) => i.value), 5000) * 1.1;
+      const step = [1000, 2000, 5000, 10000, 15000, 30000, 60000, 120000].find((st) => maxV / st <= 5) || 300000;
+      const ticks = Math.ceil(maxV / step);
+      const top = ticks * step;
       ctx.strokeStyle = 'rgba(80,92,120,.25)'; ctx.fillStyle = '#6f7891';
-      for (let i = 0; i <= 4; i++) {
-        const v = (top / 4) * i, y = t + ph - (v / top) * ph;
+      for (let i = 0; i <= ticks; i++) {
+        const v = step * i, y = t + ph - (v / top) * ph;
         ctx.beginPath(); ctx.moveTo(l, y + 0.5); ctx.lineTo(w - r, y + 0.5); ctx.stroke();
         ctx.textAlign = 'right'; ctx.fillText(fmtSec(v), l - 6, y + 4);
       }

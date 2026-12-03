@@ -25,7 +25,12 @@ const CATEGORIES = {
   network: 'Сеть',
 };
 
-const SEVERITY_WEIGHT = { critical: 20, warning: 8, info: 2, ok: 0 };
+const PENALTY = {
+  critical: { high: 0.16, medium: 0.12, low: 0.08 },
+  warning: { high: 0.08, medium: 0.05, low: 0.03 },
+  info: { high: 0.02, medium: 0.015, low: 0.01 },
+  ok: { high: 0, medium: 0, low: 0 },
+};
 const SEVERITY_ORDER = { critical: 0, warning: 1, info: 2, ok: 3 };
 const IMPACT_ORDER = { high: 0, medium: 1, low: 2 };
 
@@ -617,9 +622,10 @@ function analyze(input) {
 
   // ======================== ИТОГ ========================
   findings.sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity] || IMPACT_ORDER[a.impact] - IMPACT_ORDER[b.impact]);
+  // каждая проблема «съедает» долю оставшейся оценки — много мелких проблем не обнуляют результат
   let score = 100;
-  for (const f of findings) score -= SEVERITY_WEIGHT[f.severity] * (f.impact === 'high' ? 1 : f.impact === 'medium' ? 0.75 : 0.5);
-  if (m && m.cleanMs) score -= Math.min(30, Math.max(0, (m.cleanMs / 1000 - 10) * 0.6));
+  for (const f of findings) score *= 1 - (((PENALTY[f.severity] || {})[f.impact || 'low']) || 0);
+  if (m && m.cleanMs) score *= Math.max(0.6, 1 - Math.max(0, m.cleanMs / 1000 - 10) * 0.012);
   score = Math.max(0, Math.min(100, Math.round(score)));
   const grade = score >= 85 ? 'Отлично' : score >= 70 ? 'Хорошо' : score >= 50 ? 'Удовлетворительно' : 'Плохо';
   const counts = { critical: 0, warning: 0, info: 0, ok: 0 };

@@ -5,7 +5,7 @@ function fmtBytes(b) {
   const u = ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ'];
   let i = 0;
   while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }
-  return (i === 0 ? b : b.toFixed(b >= 100 ? 0 : 1)) + ' ' + u[i];
+  return (i === 0 ? b : b.toFixed(b >= 100 ? 0 : 1).replace('.', ',')) + ' ' + u[i];
 }
 
 function fmtMs(ms) {

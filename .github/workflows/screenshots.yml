@@ -33,6 +33,11 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq xvfb fonts-noto-color-emoji fonts-noto-core fonts-dejavu-core libgbm1 libnss3 libasound2t64 >/dev/null
       - run: npm ci
+      - name: Use latest release number
+        run: |
+          git fetch --tags --quiet
+          v=$(git tag -l 'v*' --sort=-v:refname | head -1)
+          if [ -n "$v" ]; then npm version "${v#v}" --no-git-tag-version --allow-same-version; fi
       - name: Capture
         run: |
           rm -rf docs/screenshots

@@ -316,7 +316,7 @@
     liveChart.add(s);
     $('#mCpu').textContent = s.cpu + '%';
     $('#mCpuBar').style.width = Math.min(100, s.cpu) + '%';
-    $('#mC1').textContent = s.c1 + '%';
+    $('#mC1').textContent = String(s.c1).replace('.', ',') + '%';
     $('#mC1Bar').style.width = Math.min(100, s.c1) + '%';
     $('#mWs').textContent = s.ws ? fmtBytes(s.ws) : '—';
     $('#mFree').textContent = s.freeMem ? 'свободно ' + fmtBytes(s.freeMem * 1048576) : '';
@@ -324,7 +324,7 @@
     $('#mDiskBar').style.width = Math.min(100, s.disk) + '%';
     $('#mNet').textContent = fmtBytes(s.net) + '/с';
     const avRe = /^(msmpeng|mpdefendercoreservice|avp|ekrn|dwservice|dwengine|avastsvc|avgsvc|mcshield|savservice|bdservicehost|ccsvchst|nissrv)$/i;
-    $('#topTable tbody').innerHTML = (s.top || []).map((p) => `<tr class="${avRe.test(p.name) ? 'av' : ''}"><td>${esc(p.name)}</td><td class="num">${esc(p.cpu)}%</td></tr>`).join('') || '<tr><td class="muted">нет активности</td></tr>';
+    $('#topTable tbody').innerHTML = (s.top || []).map((p) => `<tr class="${avRe.test(p.name) ? 'av' : ''}"><td>${esc(p.name)}</td><td class="num">${esc(String(p.cpu).replace('.', ','))}%</td></tr>`).join('') || '<tr><td class="muted">нет активности</td></tr>';
   }
 
   const EVENT_CLASS = { ready: 'good', manual: 'good', login: 'warn', dialog: 'warn', timeout: 'err', exited: 'err', not_started: 'err', process_exit: 'warn', cancelled: 'warn' };

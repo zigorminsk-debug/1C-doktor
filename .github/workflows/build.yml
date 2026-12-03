@@ -72,12 +72,15 @@ jobs:
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Stable download name
+        shell: pwsh
+        run: Copy-Item "dist/1C-Doktor-Setup-$env:APP_VERSION.exe" "dist/1C-Doktor-Setup.exe"
       - name: Upload installer
         uses: actions/upload-artifact@v4
         with:
           name: 1C-Doktor-Setup-${{ env.APP_VERSION }}
           path: |
-            dist/*.exe
+            dist/1C-Doktor-Setup-*.exe
             dist/*.blockmap
           if-no-files-found: error
       - name: Publish GitHub release
@@ -87,7 +90,9 @@ jobs:
           tag_name: v${{ env.APP_VERSION }}
           target_commitish: ${{ github.sha }}
           name: 1С-Доктор ${{ env.APP_VERSION }}
-          files: dist/*.exe
+          files: |
+            dist/1C-Doktor-Setup-${{ env.APP_VERSION }}.exe
+            dist/1C-Doktor-Setup.exe
           generate_release_notes: true
           make_latest: 'true'
       - name: Release link

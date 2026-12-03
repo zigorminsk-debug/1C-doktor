@@ -155,7 +155,7 @@ canvas { width: 100%; display: block; }
 .ring-fg { fill: none; stroke: var(--green); stroke-width: 10; stroke-linecap: round; stroke-dasharray: 326.7; stroke-dashoffset: 326.7; transition: stroke-dashoffset 1s ease, stroke .3s; }
 .score-txt { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; }
 .score-txt b { font-size: 40px; }
-.score-txt span { color: var(--muted); font-size: 13px; }
+.score-txt span { color: var(--muted); font-size: 12px; max-width: 110px; text-align: center; line-height: 1.2; }
 .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
 .kpi { display: flex; flex-direction: column; gap: 6px; justify-content: center; margin: 0 0 16px; }
 .kpi span { color: var(--muted); font-size: 12px; }
@@ -219,3 +219,11 @@ canvas { width: 100%; display: block; }
   .kpis { grid-template-columns: repeat(2, 1fr); }
   .hero { flex-direction: column; align-items: flex-start; }
 }
+
+/* тёмные полосы прокрутки */
+* { scrollbar-width: thin; scrollbar-color: #33405c transparent; }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: #2a3550; border-radius: 6px; border: 2px solid var(--bg); }
+::-webkit-scrollbar-thumb:hover { background: #3a4868; }
+.tbl.hist td:first-child { white-space: nowrap; }
