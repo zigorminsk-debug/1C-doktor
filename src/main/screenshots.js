@@ -68,6 +68,13 @@ async function run(win, dir) {
   await click('.nav-item[data-view="history"]');
   await sleep(1200);
   await shot('07-history');
+
+  // 7. Фоновое наблюдение (демо-данные за неделю)
+  await click('.nav-item[data-view="watch"]');
+  await waitFor(`document.querySelectorAll('#wEvents li').length > 1`, 30000);
+  await click('#wPeriod button[data-d="7"]');
+  await sleep(2500);
+  await shot('08-watch');
 }
 
 module.exports = { run };

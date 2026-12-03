@@ -422,6 +422,28 @@ class Engine {
     return result;
   }
 
+  /**
+   * Плановая (еженедельная) проверка без запуска 1С: сравнение с прошлой проверкой той же базы.
+   * @returns {{ result, prev, summary: { score, prevScore, newProblems: [{id,title,severity}], text } }}
+   */
+  async scheduledCheck(opts) {
+    const before = this.getHistory();
+    const result = await this.checkOnly(opts || {});
+    const key = result.context.base ? result.context.base.key : null;
+    const prevEntry = before.find((h) => h.mode === 'check' && h.baseKey === key) || before.find((h) => h.baseKey === key);
+    const prev = prevEntry ? this.getResult(prevEntry.id) : null;
+    this.lastResult = result;
+    const bad = (r) => (r ? r.analysis.findings.filter((f) => f.severity === 'critical' || f.severity === 'warning') : []);
+    const prevIds = new Set(bad(prev).map((f) => f.id));
+    const newProblems = bad(result).filter((f) => !prevIds.has(f.id)).map((f) => ({ id: f.id, title: f.title, severity: f.severity }));
+    const score = result.analysis.score;
+    const prevScore = prev ? prev.analysis.score : null;
+    let text = `Оценка ${score} из 100` + (prevScore !== null ? ` (была ${prevScore})` : '') + '. ';
+    if (newProblems.length) text += `Новые проблемы: ${newProblems.slice(0, 3).map((f) => f.title).join('; ')}${newProblems.length > 3 ? ` и ещё ${newProblems.length - 3}` : ''}.`;
+    else text += prev ? 'Новых проблем нет.' : `Проблем, требующих внимания: ${bad(result).length}.`;
+    return { result, prev: prevEntry || null, summary: { score, prevScore, newProblems, text, resultId: result.id } };
+  }
+
   async collect(base) {
     const d = this.lastDiscover || {};
     const list = [];

@@ -20,6 +20,7 @@
       <nav class="nav">
         <button class="nav-item active" data-view="home"><span class="ico">⌂</span>Диагностика</button>
         <button class="nav-item" data-view="monitor"><span class="ico">∿</span>Мониторинг</button>
+        <button class="nav-item" data-view="watch"><span class="ico">◉</span>Наблюдение</button>
         <button class="nav-item" data-view="results"><span class="ico">✚</span>Результаты</button>
         <button class="nav-item" data-view="history"><span class="ico">◷</span>История</button>
         <button class="nav-item" data-view="about"><span class="ico">ⓘ</span>О программе</button>
@@ -203,6 +204,72 @@
               <table class="tbl" id="topTable"><tbody></tbody></table>
             </div>
           </div>
+        </div>
+      </section>
+
+      <!-- ===================== WATCH (фоновое наблюдение) ===================== -->
+      <section class="view" id="view-watch">
+        <div class="card watch-head">
+          <div class="watch-state">
+            <span class="dot" id="wDot"></span>
+            <div>
+              <div class="watch-title" id="wTitle">Наблюдение выключено</div>
+              <div class="muted small" id="wSub">Программа будет работать в области уведомлений и раз в минуту записывать нагрузку, зависания 1С, память и задержку до сервера.</div>
+            </div>
+          </div>
+          <div class="watch-controls">
+            <label class="field-inline"><span class="muted small">База для проверки сети</span><select id="wBase"></select></label>
+            <button class="btn primary" id="wToggle">Включить наблюдение</button>
+          </div>
+          <div class="watch-opts">
+            <label class="check"><input type="checkbox" id="wNotify"><span>Уведомления о проблемах</span></label>
+            <label class="check"><input type="checkbox" id="wAutostart"><span>Запускать при входе в Windows (в области уведомлений)</span></label>
+          </div>
+        </div>
+
+        <div class="metrics watch-kpis">
+          <div class="metric"><span>Зависаний 1С</span><b id="wkFreeze">—</b><i class="muted small" id="wkFreezeSub">&nbsp;</i></div>
+          <div class="metric"><span>Память 1С, макс.</span><b id="wkMem">—</b><i class="muted small">&nbsp;</i></div>
+          <div class="metric"><span>CPU в среднем</span><b id="wkCpu">—</b><i class="muted small" id="wkCpuSub">&nbsp;</i></div>
+          <div class="metric"><span>Задержка до сервера</span><b id="wkLat">—</b><i class="muted small" id="wkLatSub">&nbsp;</i></div>
+          <div class="metric"><span>Наблюдение</span><b id="wkHours">—</b><i class="muted small" id="wkHoursSub">&nbsp;</i></div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Нагрузка
+            <span class="legend"><i class="lg blue"></i>CPU <i class="lg orange"></i>Диск</span>
+            <div class="segmented period" id="wPeriod">
+              <button data-d="1" class="active">Сутки</button><button data-d="7">7 дней</button><button data-d="30">30 дней</button>
+            </div>
+            <button class="btn ghost small-btn" id="wExport">Отчёт HTML</button>
+          </div>
+          <canvas id="wChart" height="190"></canvas>
+          <div class="card-title" style="margin-top:14px">Память клиентов 1С <span class="legend"><i class="lg green"></i>МБ</span></div>
+          <canvas id="wMemChart" height="120"></canvas>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-title">Выводы</div>
+            <ul class="advice" id="wAdvice"></ul>
+            <div class="card-title" style="margin-top:12px">Когда тормозит (по часам)</div>
+            <div class="hours" id="wHours"></div>
+          </div>
+          <div class="card">
+            <div class="card-title">События</div>
+            <ul class="log watch-log" id="wEvents"></ul>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Еженедельная проверка</div>
+          <div class="weekly">
+            <label class="check" style="margin-top:0"><input type="checkbox" id="wWeekly"><span>Проверять настройки раз в неделю через Планировщик заданий Windows и сообщать о новых проблемах</span></label>
+            <select id="wWeekDay"><option value="1">понедельник</option><option value="2">вторник</option><option value="3">среда</option><option value="4">четверг</option><option value="5">пятница</option><option value="6">суббота</option><option value="0">воскресенье</option></select>
+            <input type="time" id="wWeekTime" value="10:00">
+            <button class="btn ghost" id="wWeeklyNow">Проверить сейчас</button>
+          </div>
+          <div class="muted small" id="wWeeklyLast" style="margin-top:10px"></div>
         </div>
       </section>
 

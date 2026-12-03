@@ -33,6 +33,16 @@
     pickFolder: async () => window.prompt('Каталог файловой информационной базы:', 'D:\\Bases\\Buh'),
     exportReport: async (id) => { window.open('api/report/' + encodeURIComponent(id), '_blank'); return 'отчёт открыт в новой вкладке'; },
     openExternal: async (url) => { window.open(url, '_blank'); return true; },
+    watchStatus: () => call('watchStatus'),
+    watchStart: (k) => call('watchStart', k),
+    watchStop: () => call('watchStop'),
+    watchReport: (d) => call('watchReport', d),
+    watchNotify: (on) => call('watchNotify', on),
+    watchAutostart: (on) => call('watchAutostart', on),
+    watchWeekly: (cfg) => call('watchWeekly', cfg),
+    watchWeeklyNow: () => call('watchWeeklyNow'),
+    watchExport: async (d) => { window.open('api/watch-report/' + (Number(d) || 1), '_blank'); return null; },
+    onAppEvent: (cb) => { ensureEvents(); listeners.add((ev) => { if (ev && ev.type === 'app') cb(ev.ch, ev.payload); }); },
     onEvent: (cb) => { ensureEvents(); listeners.add(cb); return () => listeners.delete(cb); },
   };
 })();

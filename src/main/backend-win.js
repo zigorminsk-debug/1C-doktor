@@ -38,8 +38,11 @@ module.exports = {
   name: 'windows',
   discover: () => ps.runJson('discover.ps1', undefined, 90000),
   collect: (input) => ps.runJson('collect.ps1', input, 300000),
-  startMonitor(onSample, onExit) {
-    const child = ps.stream('monitor.ps1', ['-IntervalMs', '1000'], onSample, onExit);
+  startMonitor(onSample, onExit, opts) {
+    const o = opts || {};
+    const args = ['-IntervalMs', String(o.intervalMs || 1000)];
+    if (o.maxSeconds) args.push('-MaxSeconds', String(o.maxSeconds));
+    const child = ps.stream('monitor.ps1', args, onSample, onExit);
     return {
       pid: child.pid,
       kind: 'powershell',

@@ -160,7 +160,7 @@ class DemoBackend {
     return { windowAt: windowAt / this.speed, readyAt: (windowAt + loadMs) / this.speed };
   }
 
-  startMonitor(onSample) {
+  startMonitor(onSample, onExit, opts) {
     let alive = true;
     const prevCpu = new Map();
     const tick = () => {
@@ -202,7 +202,7 @@ class DemoBackend {
       prevCpu.set(t, s.cpu);
       onSample(s);
     };
-    const timer = setInterval(tick, 1000 / this.speed);
+    const timer = setInterval(tick, ((opts && opts.intervalMs) || 1000) / this.speed);
     setTimeout(tick, 400 / this.speed);
     return { pid: 99999, stop() { alive = false; clearInterval(timer); } };
   }

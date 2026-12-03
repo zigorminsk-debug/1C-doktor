@@ -54,7 +54,7 @@ const notice = (text, quiet) => { console.log(text); if (gha && !quiet) console.
   const lp = (c.locations.platform || [])[0];
   assert.ok(lp, 'locations.platform');
   assert.ok(/\\настоящий каталог\\8\.3\.99\.1$/i.test(lp.real) && !/ссылка/.test(lp.real), 'junction раскрыт: ' + JSON.stringify(lp));
-  notice('locations: ' + JSON.stringify(c.locations));
+  notice('locations: ' + JSON.stringify(c.locations), true);
   for (const k of ['printers', 'proxy', 'time', 'netFolders', 'smb', 'events', 'smart', 'memoryModules', 'sessions']) assert.ok(c[k], 'collect.' + k);
   assert.ok(Array.isArray(c.time.checks) && c.time.checks.length, 'time.checks');
   assert.ok(c.memoryModules.modules.length > 0, 'memoryModules.modules');
@@ -233,6 +233,29 @@ const notice = (text, quiet) => { console.log(text); if (gha && !quiet) console.
     assert.ok(cl.includes('Out-File'), 'аргументы переданы');
   } else {
     notice('pwsh не найден — пропуск');
+  }
+
+  step('Фоновое наблюдение и Планировщик заданий');
+  {
+    const { Watcher } = require('../src/main/watcher');
+    const schedule = require('../src/main/schedule');
+    const wdir = path.join(tmp, 'watch');
+    const w = new Watcher({ backend, dir: wdir, intervalMs: 1000 });
+    w.start({ type: 'server', name: 'loc', server: 'localhost:1541' });
+    const t0 = Date.now();
+    while (Date.now() - t0 < 20000 && !(w.lastSampleAt && Date.now() - w.lastSampleAt < 1500 && Date.now() - t0 > 8000)) await new Promise((r) => setTimeout(r, 500));
+    w.stop();
+    const text = fs.readFileSync(w.file(Date.now()), 'utf8');
+    const recs = text.split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((o) => o.k === 'm');
+    assert.ok(recs.length >= 1 && typeof recs[0].cpu === 'number', 'наблюдение записало минуту: ' + text.slice(0, 300));
+    const exe = process.execPath;
+    const en = await schedule.enableWeekly({ exe, day: 1, time: '10:00' });
+    const st1 = await schedule.weeklyStatus();
+    const dis = await schedule.disableWeekly();
+    const st2 = await schedule.weeklyStatus();
+    notice('watch: ' + JSON.stringify(recs[recs.length - 1]) + `\nschtasks: enable=${JSON.stringify(en)} status=${JSON.stringify(st1)} disable=${JSON.stringify(dis)} after=${JSON.stringify(st2)}`);
+    assert.ok(st1.enabled, 'задание создано');
+    assert.ok(!st2.enabled, 'задание удалено');
   }
 
   step('Engine.checkOnly (реальные данные)');

@@ -78,6 +78,7 @@
     $$('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.view === name));
     $$('.view').forEach((v) => v.classList.toggle('active', v.id === 'view-' + name));
     if (name === 'history') loadHistory();
+    if (name === 'watch') loadWatch();
     if (name === 'monitor' && liveChart) liveChart.draw();
     if (name === 'results' && resChart) resChart.draw();
   }
@@ -638,6 +639,153 @@
     await api.clearHistory();
     loadHistory();
   });
+
+
+  // ------------------------------------------------------------ фоновое наблюдение
+  const watch = { status: null, days: 1, report: null, chart: null, memChart: null, loading: false };
+  const hasWatch = typeof api.watchStatus === 'function';
+  if (!hasWatch) $('.nav-item[data-view="watch"]').classList.add('hidden');
+
+  function fillWatchBases() {
+    const sel = $('#wBase');
+    const cur = watch.status && watch.status.settings && watch.status.settings.watch.baseKey;
+    sel.innerHTML = '<option value="">— без проверки сети —</option>' + state.bases.map((b) => `<option value="${esc(b.key)}">${esc(b.name)}${b.type === 'server' ? ' (сервер)' : b.type === 'web' ? ' (веб)' : /^\\\\/.test(b.path || '') ? ' (сеть)' : ''}</option>`).join('');
+    const pick = cur || store.get('lastBase') || '';
+    if (state.bases.find((b) => b.key === pick)) sel.value = pick;
+  }
+
+  function renderWatchStatus() {
+    const st = watch.status;
+    if (!st) return;
+    const on = st.running;
+    $('#wDot').classList.toggle('on', on);
+    $('.nav-item[data-view="watch"]').classList.toggle('busy', on);
+    $('#wTitle').textContent = on ? 'Наблюдение включено' : 'Наблюдение выключено';
+    let sub = on ? `С ${fmtDate(st.startedAt)}` : 'Программа будет работать в области уведомлений и раз в минуту записывать нагрузку, зависания 1С, память и задержку до сервера.';
+    if (on && st.target && st.target.host) sub += ` · сеть: ${st.target.host}:${st.target.port}`;
+    if (on && st.last) sub += ` · сейчас CPU ${Math.round(st.last.cpu || 0)}%, диск ${Math.round(st.last.disk || 0)}%, память 1С ${st.last.onecWsMB || 0} МБ`;
+    if (on && !st.last) sub += ' · первая запись появится через минуту';
+    $('#wSub').textContent = sub;
+    $('#wToggle').textContent = on ? 'Остановить' : 'Включить наблюдение';
+    $('#wToggle').className = on ? 'btn ghost' : 'btn primary';
+    $('#wBase').disabled = on;
+    const set = st.settings || {};
+    $('#wNotify').checked = !!(set.watch && set.watch.notify);
+    $('#wAutostart').checked = !!set.autostart;
+    if (set.weekly) {
+      $('#wWeekly').checked = st.weeklyTask ? !!st.weeklyTask.enabled : !!set.weekly.enabled;
+      $('#wWeekDay').value = String(set.weekly.day);
+      $('#wWeekTime').value = set.weekly.time || '10:00';
+    }
+    const lw = set.lastWeekly;
+    $('#wWeeklyLast').textContent = lw ? `Последняя проверка ${fmtDate(lw.at)}: ${lw.text}` : 'Проверка выполняет те же проверки, что и кнопка «Только проверка», и сравнивает результат с прошлой неделей.';
+  }
+
+  async function loadWatch() {
+    if (!hasWatch) return;
+    try {
+      watch.status = await api.watchStatus();
+      fillWatchBases();
+      renderWatchStatus();
+      await loadWatchReport();
+    } catch (e) { toast(e.message, 'err'); }
+  }
+
+  async function loadWatchReport() {
+    if (watch.loading) return;
+    watch.loading = true;
+    try {
+      const rep = await api.watchReport(watch.days);
+      watch.report = rep;
+      renderWatchReport(rep);
+    } catch (e) { toast(e.message, 'err'); } finally { watch.loading = false; }
+  }
+
+  function renderWatchReport(rep) {
+    const t = rep.totals || {};
+    $('#wkFreeze').textContent = t.freezes || 0;
+    $('#wkFreezeSub').textContent = t.freezes ? `суммарно ${fmtMs((t.hungSec || 0) * 1000)}, макс. ${fmtMs((t.longestFreezeSec || 0) * 1000)}` : 'нет';
+    $('#wkMem').textContent = t.onecMaxMB ? fmtBytes(t.onecMaxMB * 1048576) : '—';
+    $('#wkCpu').textContent = t.cpuAvg !== null && t.cpuAvg !== undefined ? Math.round(t.cpuAvg) + '%' : '—';
+    $('#wkCpuSub').textContent = (t.events || {}).cpu ? `пиков: ${t.events.cpu}` : '';
+    $('#wkLat').textContent = t.latAvg !== null && t.latAvg !== undefined ? String(t.latAvg).replace('.', ',') + ' мс' : '—';
+    $('#wkLatSub').textContent = ((t.events || {}).netfail ? `обрывов: ${t.events.netfail}` : '') || (t.latAvg === null || t.latAvg === undefined ? 'база не выбрана или файловая' : '');
+    $('#wkHours').textContent = (Math.round((t.minutes || 0) / 6) / 10).toString().replace('.', ',') + ' ч';
+    $('#wkHoursSub').textContent = `1С работала ${(Math.round((t.onecMinutes || 0) / 6) / 10).toString().replace('.', ',')} ч`;
+    if (!watch.chart) {
+      watch.chart = new Charts.LineChart($('#wChart'), { clock: true, minWindowMs: 3600000, gapMs: 30 * 60000, series: [{ key: 'cpu', color: '#4c8dff', width: 1.5 }, { key: 'disk', color: '#f5a524', width: 1.5 }] });
+      watch.memChart = new Charts.LineChart($('#wMemChart'), { clock: true, minWindowMs: 3600000, gapMs: 30 * 60000, yMin: 512, yStep: 512, yFmt: (v) => (v >= 1024 ? (v / 1024).toFixed(1).replace('.', ',') + ' ГБ' : Math.round(v) + ' МБ'), series: [{ key: 'memMB', color: '#34c27a', width: 1.5 }] });
+    }
+    watch.chart.setData(rep.series || []);
+    watch.memChart.setData(rep.series || []);
+    watch.chart.setMarkers((rep.events || []).filter((e) => e.type === 'freeze').slice(-30).map((e) => ({ t: e.t, label: '', color: 'rgba(239,79,86,.6)' })));
+    $('#wAdvice').innerHTML = (rep.advice || []).map((a) => `<li class="${esc(a.severity)}">${esc(a.text)}</li>`).join('') || '<li>Данных пока нет — включите наблюдение и поработайте в 1С.</li>';
+    const hours = rep.hours || [];
+    const val = (h) => (h.events || 0) + (h.hungSec || 0) / 10;
+    const maxV = Math.max(1, ...hours.map(val));
+    $('#wHours').innerHTML = hours.map((h) => `<div class="${val(h) >= maxV * 0.6 && val(h) > 0 ? 'hot' : ''}" style="height:${Math.max(3, Math.round(val(h) / maxV * 100))}%" title="${h.h}:00 — событий: ${h.events}, зависаний: ${h.hungSec} с${h.cpu !== null ? `, CPU ${Math.round(h.cpu)}%` : ''}">${h.h % 3 === 0 ? `<span>${h.h}</span>` : ''}</div>`).join('');
+    const evs = (rep.events || []).slice().reverse().slice(0, 150);
+    const cls = { freeze: 'warn', mem32: 'err', memgrowth: 'warn', cpu: '', disk: 'warn', lowmem: 'warn', latency: 'warn', netfail: 'err' };
+    $('#wEvents').innerHTML = evs.map((e) => `<li class="${cls[e.type] || ''}"><time>${esc(new Date(e.t).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }))}</time><span><b>${esc(e.title || e.type)}.</b> ${esc(e.text || '')}</span></li>`).join('') || '<li class="muted"><span>Событий нет</span></li>';
+  }
+
+  if (hasWatch) {
+    $('#wToggle').addEventListener('click', async () => {
+      try {
+        if (watch.status && watch.status.running) watch.status = Object.assign(watch.status, await api.watchStop());
+        else {
+          watch.status = Object.assign(watch.status || {}, await api.watchStart($('#wBase').value || null));
+          toast('Наблюдение включено. При закрытии окна программа продолжит работать в области уведомлений.', 'ok', 7000);
+        }
+        await loadWatch();
+      } catch (e) { toast(e.message, 'err'); }
+    });
+    $('#wNotify').addEventListener('change', (e) => api.watchNotify(e.target.checked).catch((err) => toast(err.message, 'err')));
+    $('#wAutostart').addEventListener('change', (e) => api.watchAutostart(e.target.checked).catch((err) => toast(err.message, 'err')));
+    const saveWeekly = async () => {
+      try {
+        await api.watchWeekly({ enabled: $('#wWeekly').checked, day: Number($('#wWeekDay').value), time: $('#wWeekTime').value || '10:00' });
+        toast($('#wWeekly').checked ? 'Еженедельная проверка добавлена в Планировщик заданий' : 'Еженедельная проверка отключена', 'ok');
+      } catch (e) { toast(e.message, 'err'); $('#wWeekly').checked = !$('#wWeekly').checked; }
+    };
+    $('#wWeekly').addEventListener('change', saveWeekly);
+    $('#wWeekDay').addEventListener('change', () => { if ($('#wWeekly').checked) saveWeekly(); });
+    $('#wWeekTime').addEventListener('change', () => { if ($('#wWeekly').checked) saveWeekly(); });
+    $('#wWeeklyNow').addEventListener('click', async () => {
+      const btn = $('#wWeeklyNow');
+      btn.disabled = true;
+      btn.innerHTML = '<span class="spinner"></span> Проверка…';
+      try {
+        const sum = await api.watchWeeklyNow();
+        toast(sum.text, sum.newProblems && sum.newProblems.length ? 'warn' : 'ok', 9000);
+        await loadWatch();
+      } catch (e) { toast(e.message, 'err'); } finally { btn.disabled = false; btn.textContent = 'Проверить сейчас'; }
+    });
+    $$('#wPeriod button').forEach((b) => b.addEventListener('click', () => {
+      $$('#wPeriod button').forEach((x) => x.classList.toggle('active', x === b));
+      watch.days = Number(b.dataset.d);
+      loadWatchReport();
+    }));
+    $('#wExport').addEventListener('click', async () => {
+      try { const f = await api.watchExport(watch.days); if (f) toast('Отчёт сохранён: ' + f, 'ok'); } catch (e) { toast(e.message, 'err'); }
+    });
+    if (api.onAppEvent) {
+      let lastReload = 0;
+      api.onAppEvent(async (ch, payload) => {
+        if (ch === 'watch:status') {
+          const prevLast = watch.status && watch.status.last && watch.status.last.t;
+          watch.status = Object.assign(watch.status || {}, payload);
+          renderWatchStatus();
+          const active = $('#view-watch').classList.contains('active');
+          if (active && payload.last && payload.last.t !== prevLast && Date.now() - lastReload > 55000) { lastReload = Date.now(); loadWatchReport(); }
+        } else if (ch === 'nav') {
+          showView(payload);
+        } else if (ch === 'open-result') {
+          try { const r = await api.getResult(payload); if (r) { await renderResults(r); showView('results'); } } catch (e) { /* ignore */ }
+        }
+      });
+    }
+  }
 
   // ------------------------------------------------------------ init
   (async function init() {

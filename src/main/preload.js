@@ -21,6 +21,20 @@ contextBridge.exposeInMainWorld('doctor', {
   pickFolder: () => call('dialog:pickFolder'),
   exportReport: (id) => call('report:export', id),
   openExternal: (url) => call('shell:openExternal', url),
+  watchStatus: () => call('watch:status'),
+  watchStart: (baseKey) => call('watch:start', baseKey),
+  watchStop: () => call('watch:stop'),
+  watchReport: (days) => call('watch:report', days),
+  watchNotify: (on) => call('watch:notify', on),
+  watchAutostart: (on) => call('watch:autostart', on),
+  watchWeekly: (cfg) => call('watch:weekly', cfg),
+  watchWeeklyNow: () => call('watch:weeklyNow'),
+  watchExport: (days) => call('watch:export', days),
+  onAppEvent: (cb) => {
+    const chans = ['watch:status', 'nav', 'open-result'];
+    const fns = chans.map((ch) => { const fn = (_e, payload) => cb(ch, payload); ipcRenderer.on(ch, fn); return [ch, fn]; });
+    return () => fns.forEach(([ch, fn]) => ipcRenderer.removeListener(ch, fn));
+  },
   onEvent: (cb) => {
     const fn = (_e, ev) => cb(ev);
     ipcRenderer.on('diag:event', fn);
