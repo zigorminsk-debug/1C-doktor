@@ -71,6 +71,7 @@ $result = @{
 try {
     $p = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
     $result.isAdmin = $p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    try { $result.userSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value } catch {}
 } catch {}
 
 # ---------------- platform roots ----------------

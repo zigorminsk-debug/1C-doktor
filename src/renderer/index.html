@@ -20,14 +20,19 @@
       <nav class="nav">
         <button class="nav-item active" data-view="home"><span class="ico">⌂</span>Диагностика</button>
         <button class="nav-item" data-view="monitor"><span class="ico">∿</span>Мониторинг</button>
+        <button class="nav-item" data-view="watch"><span class="ico">◉</span>Наблюдение</button>
         <button class="nav-item" data-view="results"><span class="ico">✚</span>Результаты</button>
         <button class="nav-item" data-view="history"><span class="ico">◷</span>История</button>
+        <button class="nav-item" data-view="server"><span class="ico">▦</span>Сервер 1С</button>
+        <button class="nav-item" data-view="fleet"><span class="ico">⊞</span>Сводный отчёт</button>
         <button class="nav-item" data-view="about"><span class="ico">ⓘ</span>О программе</button>
       </nav>
       <div class="sidebar-foot">
         <div id="envBadge" class="env-badge hidden">ДЕМО-РЕЖИМ</div>
         <div id="adminBadge" class="muted small"></div>
         <div id="appVersion" class="muted small"></div>
+        <a class="dev-mini small" href="https://csl.by" title="Разработчик — ООО «Компьютерная безопасность» и ООО «КБ Траст»">Разработчик: <b>csl.by</b></a>
+        <a class="dev-mini small" href="tel:+375293371412" title="Позвонить разработчику">+375 29 337-14-12</a>
       </div>
     </aside>
 
@@ -101,6 +106,25 @@
                     <span>Закрыть 1С после замера</span>
                   </label>
                 </div>
+                <div class="row-2">
+                  <label class="field">
+                    <span>Количество запусков (серия замеров)</span>
+                    <select id="runs">
+                      <option value="1" selected>1 — обычный замер</option>
+                      <option value="3">3 — холодный и тёплые запуски</option>
+                      <option value="5">5 — точная медиана</option>
+                    </select>
+                  </label>
+                  <p class="hint">При серии 1С закрывается между запусками автоматически. Чтобы не вводить пароль каждый раз, укажите пользователя и пароль выше.</p>
+                </div>
+                <label class="check techlog-check">
+                  <input id="cleanStart" type="checkbox">
+                  <span>Первый запуск без кэша (/ClearCache) — покажет, сколько стоит восстановление кэша конфигурации. Выберите 3 замера, чтобы сравнить с обычным запуском.</span>
+                </label>
+                <label class="check techlog-check">
+                  <input id="techlog" type="checkbox">
+                  <span>Технологический журнал на время замера — покажет медленные вызовы сервера, запросы, ошибки и время получения лицензии. Журнал включается только для этого замера и сразу удаляется; может потребоваться подтверждение администратора.</span>
+                </label>
               </details>
               <div class="actions">
                 <button class="btn primary big" id="startBtn" disabled>▶ Начать диагностику</button>
@@ -187,6 +211,72 @@
         </div>
       </section>
 
+      <!-- ===================== WATCH (фоновое наблюдение) ===================== -->
+      <section class="view" id="view-watch">
+        <div class="card watch-head">
+          <div class="watch-state">
+            <span class="dot" id="wDot"></span>
+            <div>
+              <div class="watch-title" id="wTitle">Наблюдение выключено</div>
+              <div class="muted small" id="wSub">Программа будет работать в области уведомлений и раз в минуту записывать нагрузку, зависания 1С, память и задержку до сервера.</div>
+            </div>
+          </div>
+          <div class="watch-controls">
+            <label class="field-inline"><span class="muted small">База для проверки сети</span><select id="wBase"></select></label>
+            <button class="btn primary" id="wToggle">Включить наблюдение</button>
+          </div>
+          <div class="watch-opts">
+            <label class="check"><input type="checkbox" id="wNotify"><span>Уведомления о проблемах</span></label>
+            <label class="check"><input type="checkbox" id="wAutostart"><span>Запускать при входе в Windows (в области уведомлений)</span></label>
+          </div>
+        </div>
+
+        <div class="metrics watch-kpis">
+          <div class="metric"><span>Зависаний 1С</span><b id="wkFreeze">—</b><i class="muted small" id="wkFreezeSub">&nbsp;</i></div>
+          <div class="metric"><span>Память 1С, макс.</span><b id="wkMem">—</b><i class="muted small">&nbsp;</i></div>
+          <div class="metric"><span>CPU в среднем</span><b id="wkCpu">—</b><i class="muted small" id="wkCpuSub">&nbsp;</i></div>
+          <div class="metric"><span>Задержка до сервера</span><b id="wkLat">—</b><i class="muted small" id="wkLatSub">&nbsp;</i></div>
+          <div class="metric"><span>Наблюдение</span><b id="wkHours">—</b><i class="muted small" id="wkHoursSub">&nbsp;</i></div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Нагрузка
+            <span class="legend"><i class="lg blue"></i>CPU <i class="lg orange"></i>Диск</span>
+            <div class="segmented period" id="wPeriod">
+              <button data-d="1" class="active">Сутки</button><button data-d="7">7 дней</button><button data-d="30">30 дней</button>
+            </div>
+            <button class="btn ghost small-btn" id="wExport">Отчёт HTML</button>
+          </div>
+          <canvas id="wChart" height="190"></canvas>
+          <div class="card-title" style="margin-top:14px">Память клиентов 1С <span class="legend"><i class="lg green"></i>МБ</span></div>
+          <canvas id="wMemChart" height="120"></canvas>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-title">Выводы</div>
+            <ul class="advice" id="wAdvice"></ul>
+            <div class="card-title" style="margin-top:12px">Когда тормозит (по часам)</div>
+            <div class="hours" id="wHours"></div>
+          </div>
+          <div class="card">
+            <div class="card-title">События</div>
+            <ul class="log watch-log" id="wEvents"></ul>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Еженедельная проверка</div>
+          <div class="weekly">
+            <label class="check" style="margin-top:0"><input type="checkbox" id="wWeekly"><span>Проверять настройки раз в неделю через Планировщик заданий Windows и сообщать о новых проблемах</span></label>
+            <select id="wWeekDay"><option value="1">понедельник</option><option value="2">вторник</option><option value="3">среда</option><option value="4">четверг</option><option value="5">пятница</option><option value="6">суббота</option><option value="0">воскресенье</option></select>
+            <input type="time" id="wWeekTime" value="10:00">
+            <button class="btn ghost" id="wWeeklyNow">Проверить сейчас</button>
+          </div>
+          <div class="muted small" id="wWeeklyLast" style="margin-top:10px"></div>
+        </div>
+      </section>
+
       <!-- ===================== RESULTS ===================== -->
       <section class="view" id="view-results">
         <div id="resultsEmpty" class="empty">
@@ -214,6 +304,7 @@
           <div class="card" id="timelineCard">
             <div class="card-title">Этапы запуска <span class="muted small" id="resBaseName"></span></div>
             <div class="timeline" id="timeline"></div>
+            <div class="runs hidden" id="runsInfo"></div>
             <canvas id="resChart" height="170"></canvas>
           </div>
 
@@ -258,6 +349,147 @@
           </table>
           <div id="historyEmpty" class="muted hidden" style="padding:16px">История пуста.</div>
         </div>
+        <div class="card" id="changesCard">
+          <div class="card-title">Изменённые настройки Windows <span class="muted small" style="font-weight:400">— любое изменение можно вернуть как было</span></div>
+          <table class="tbl" id="changesTable">
+            <thead><tr><th>Дата</th><th>Изменение</th><th>Что будет возвращено</th><th>Состояние</th><th></th></tr></thead>
+            <tbody></tbody>
+          </table>
+          <div id="changesEmpty" class="muted hidden" style="padding:12px 6px">Программа ещё не меняла настройки Windows. Исправления, которые можно откатить
+            (электропитание, исключения Защитника, службы, сеть, NTFS), появятся здесь автоматически.</div>
+        </div>
+      </section>
+
+      <!-- ===================== SERVER ===================== -->
+      <section class="view" id="view-server">
+        <div class="card">
+          <div class="card-title">Проверка сервера 1С и СУБД</div>
+          <p class="muted small srv-intro">Запустите 1С-Доктор на сервере 1С или СУБД: будут проверены службы, рабочие процессы rphost, каталог srvinfo,
+            параметры кластера (через сервер администрирования RAS), сеансы и блокировки, а также настройки MS SQL Server или PostgreSQL.
+            С обычного компьютера можно указать адрес RAS удалённого сервера — тогда проверяются кластер, процессы и сеансы.</p>
+          <div class="srv-form">
+            <label class="field"><span>Сервер администрирования (RAS)</span><input id="srvHost" type="text" placeholder="localhost"></label>
+            <label class="field"><span>Порт RAS</span><input id="srvPort" type="number" value="1545" min="1" max="65535"></label>
+            <label class="field"><span>Администратор кластера</span><input id="srvUser" type="text" placeholder="если задан" autocomplete="off"></label>
+            <label class="field"><span>Пароль</span><input id="srvPwd" type="password" autocomplete="new-password"></label>
+          </div>
+          <div class="srv-actions">
+            <label class="check"><input type="checkbox" id="srvDbms" checked><span>Проверить СУБД на этом компьютере (MS SQL Server, PostgreSQL)</span></label>
+            <button class="btn primary" id="srvRun">Проверить сервер</button>
+          </div>
+        </div>
+
+        <div id="srvBody" class="hidden">
+          <div class="res-head">
+            <div class="score-card card">
+              <svg viewBox="0 0 120 120" class="ring">
+                <circle cx="60" cy="60" r="52" class="ring-bg"/>
+                <circle cx="60" cy="60" r="52" class="ring-fg" id="srvScoreRing"/>
+              </svg>
+              <div class="score-txt"><b id="srvScoreVal">0</b><span id="srvGradeVal"></span></div>
+            </div>
+            <div class="kpis">
+              <div class="kpi card"><span>Рабочих процессов</span><b id="skProc">—</b><i class="small muted" id="skProcSub"></i></div>
+              <div class="kpi card"><span>Сеансов</span><b id="skSess">—</b><i class="small muted" id="skSessSub"></i></div>
+              <div class="kpi card"><span>Память: 1С / СУБД</span><b id="skMem">—</b><i class="small muted" id="skMemSub"></i></div>
+              <div class="kpi card"><span>Найдено проблем</span><b id="skProblems">—</b><i class="small muted" id="skProblemsSub"></i></div>
+            </div>
+          </div>
+
+          <div class="card" id="srvProcCard">
+            <div class="card-title">Рабочие процессы кластера <span class="muted small" id="srvRoles"></span></div>
+            <table class="tbl" id="srvProcTable">
+              <thead><tr><th>PID</th><th>Кластер</th><th class="num">Память</th><th class="num">Соединений</th><th class="num">Доступная произв.</th><th class="num">Вызов, с</th><th class="num">СУБД, с</th><th class="num">Блокировки, с</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+
+          <div class="card hidden" id="srvDbCard">
+            <div class="card-title">Базы данных СУБД</div>
+            <table class="tbl" id="srvDbTable">
+              <thead><tr><th>СУБД</th><th>База</th><th class="num">Данные</th><th class="num">Журнал</th><th>Модель</th><th class="num">Полная копия</th><th>Диск</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+
+          <div class="action-bar card">
+            <div>
+              <div class="card-title" style="margin:0">Рекомендации по серверу</div>
+              <div class="muted small" id="srvFixSummary"></div>
+            </div>
+            <div class="row">
+              <button class="btn primary" id="srvApplyAll">⚡ Применить рекомендуемые</button>
+              <button class="btn ghost" id="srvExport">⇩ Сохранить отчёт</button>
+            </div>
+          </div>
+          <div id="srvFindings"></div>
+          <details class="card params">
+            <summary class="card-title">Собранные параметры</summary>
+            <div id="srvParams" class="params-grid"></div>
+          </details>
+        </div>
+      </section>
+
+      <!-- ===================== FLEET ===================== -->
+      <section class="view" id="view-fleet">
+        <div class="card">
+          <div class="card-title">Сводный отчёт по нескольким компьютерам</div>
+          <ol class="muted small fleet-steps">
+            <li>На каждом компьютере выполните проверку или замер запуска (и проверку сервера на сервере 1С).</li>
+            <li>Нажмите «Сохранить данные этого компьютера» — получится файл <code>1C-Doktor-&lt;имя ПК&gt;-….json</code>.</li>
+            <li>Соберите файлы на одном компьютере и добавьте их сюда — программа сравнит компьютеры и покажет общие проблемы.</li>
+          </ol>
+          <div class="row fleet-actions">
+            <button class="btn ghost" id="fleetSaveSelf">⇩ Сохранить данные этого компьютера</button>
+            <button class="btn ghost" id="fleetAddSelf">+ Добавить этот компьютер</button>
+            <label class="btn primary file-btn">+ Добавить файлы…<input type="file" id="fleetFiles" accept=".json,application/json" multiple></label>
+            <button class="btn ghost hidden" id="fleetDemo">Пример (демо)</button>
+            <button class="btn ghost" id="fleetClear">Очистить</button>
+            <button class="btn ghost" id="fleetExport" disabled>⇩ Сохранить сводный отчёт</button>
+          </div>
+          <div class="muted small" id="fleetLoaded"></div>
+        </div>
+
+        <div id="fleetEmpty" class="empty">
+          <div class="empty-ico">⊞</div>
+          <h2>Файлы не добавлены</h2>
+          <p class="muted">Добавьте выгрузки 1С-Доктора с нескольких компьютеров.</p>
+        </div>
+
+        <div id="fleetBody" class="hidden">
+          <div class="metrics fleet-kpis">
+            <div class="metric"><span>Компьютеров</span><b id="fkPcs">—</b><i class="muted small" id="fkPcsSub">&nbsp;</i></div>
+            <div class="metric"><span>Средняя оценка</span><b id="fkScore">—</b><i class="muted small" id="fkScoreSub">&nbsp;</i></div>
+            <div class="metric"><span>Запуск 1С, медиана</span><b id="fkLaunch">—</b><i class="muted small" id="fkLaunchSub">&nbsp;</i></div>
+            <div class="metric"><span>Проблем всего</span><b id="fkProblems">—</b><i class="muted small">критичных и предупреждений</i></div>
+            <div class="metric"><span>Версии платформы</span><b id="fkPlat">—</b><i class="muted small" id="fkPlatSub">&nbsp;</i></div>
+          </div>
+          <div class="card" id="fleetInsightsCard">
+            <div class="card-title">Главное</div>
+            <div id="fleetInsights"></div>
+          </div>
+          <div class="card">
+            <div class="card-title">Компьютеры</div>
+            <table class="tbl" id="fleetTable">
+              <thead><tr><th>Компьютер</th><th class="num">Оценка</th><th class="num">Запуск</th><th>База / платформа</th><th>Железо</th><th class="num">Проблем</th><th>Дата</th><th></th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+          <div class="card hidden" id="fleetServersCard">
+            <div class="card-title">Серверы</div>
+            <table class="tbl" id="fleetServers">
+              <thead><tr><th>Сервер</th><th class="num">Оценка</th><th>Роли</th><th class="num">Процессов</th><th class="num">Сеансов</th><th class="num">Баз</th><th class="num">Проблем</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+          <div class="card">
+            <div class="card-title">Проблемы по частоте</div>
+            <table class="tbl" id="fleetCommon">
+              <thead><tr><th>Проблема</th><th>Раздел</th><th class="num">ПК</th><th>Где встречается</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
       </section>
 
       <!-- ===================== ABOUT ===================== -->
@@ -280,7 +512,24 @@
             <li>Технологический журнал не удаляется: <code>logcfg.xml</code> переименовывается и может быть возвращён.</li>
             <li>Очистка кэша удаляет только каталоги кэша конфигураций (GUID), пользовательские настройки сохраняются.</li>
             <li>Действия, требующие прав администратора, выполняются только после подтверждения в окне UAC.</li>
+            <li>Изменения настроек Windows записываются в журнал с прежними значениями: «История» → «Изменённые настройки Windows» → «Вернуть как было».</li>
           </ul>
+        </div>
+        <div class="card about dev-card" id="devCard">
+          <h3 class="dev-h">Разработчик</h3>
+          <div class="dev-name">ООО «Компьютерная безопасность» <span class="muted">и</span> ООО «КБ Траст»</div>
+          <p class="muted dev-sub">Системное администрирование и ИТ-аутсорсинг в Минске и по всей Беларуси более 10 лет: обслуживание компьютеров и серверов,
+            настройка 1С:Предприятие, сети и АТС, видеонаблюдение и СКУД. HelpDesk — реакция до 15 минут.</p>
+          <div class="dev-contacts">
+            <a class="dev-link" href="tel:+375293371412" title="Позвонить"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.6 10.8a15.1 15.1 0 0 0 6.6 6.6l2.2-2.2a1 1 0 0 1 1-.25 11.4 11.4 0 0 0 3.6.57 1 1 0 0 1 1 1V20a1 1 0 0 1-1 1A17 17 0 0 1 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.45.57 3.57a1 1 0 0 1-.25 1z"/></svg><span><b>+375 29 337-14-12</b><small>Пн–Пт 9:00–17:00</small></span></a>
+            <a class="dev-link" href="mailto:info@csl.by?subject=1%D0%A1-%D0%94%D0%BE%D0%BA%D1%82%D0%BE%D1%80" title="Написать письмо"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zm0 1.5V7l9 6 9-6v-.5"/></svg><span><b>info@csl.by</b><small>в любое время</small></span></a>
+            <a class="dev-link" href="https://csl.by" title="Открыть сайт"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 0c2.8 2.7 4.2 6 4.2 10s-1.4 7.3-4.2 10M12 2C9.2 4.7 7.8 8 7.8 12s1.4 7.3 4.2 10M2.5 9h19M2.5 15h19"/></svg><span><b>csl.by</b><small>сайт компании</small></span></a>
+            <a class="dev-link" href="https://yandex.by/maps/?text=%D1%83%D0%BB%D0%B8%D1%86%D0%B0%20%D0%A4%D0%B0%D0%B1%D1%80%D0%B8%D1%86%D0%B8%D1%83%D1%81%D0%B0%2C%209%2C%20%D0%9C%D0%B8%D0%BD%D1%81%D0%BA" title="Открыть на карте"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s7-6.2 7-12a7 7 0 0 0-14 0c0 5.8 7 12 7 12zm0-9.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z"/></svg><span><b>г. Минск, ул. Фабрициуса, 9</b><small>показать на карте</small></span></a>
+          </div>
+          <div class="dev-actions">
+            <a class="btn primary" href="https://csl.by/services/administration/"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.4-.6-.6-2.4z"/></svg>Заказать настройку 1С и серверов</a>
+            <a class="btn ghost" id="devMailSupport" href="mailto:info@csl.by?subject=1%D0%A1-%D0%94%D0%BE%D0%BA%D1%82%D0%BE%D1%80"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zm0 1.5V7l9 6 9-6v-.5"/></svg>Вопрос по программе</a>
+          </div>
         </div>
       </section>
     </main>

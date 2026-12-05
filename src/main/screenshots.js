@@ -68,6 +68,43 @@ async function run(win, dir) {
   await click('.nav-item[data-view="history"]');
   await sleep(1200);
   await shot('07-history');
+  await scrollTo('#changesCard');
+  await sleep(300);
+  await shot('13-changes');
+  await js(`document.querySelector('.main').scrollTop = 0; true`);
+
+  // 7. Фоновое наблюдение (демо-данные за неделю)
+  await click('.nav-item[data-view="watch"]');
+  await waitFor(`document.querySelectorAll('#wEvents li').length > 1`, 30000);
+  await click('#wPeriod button[data-d="7"]');
+  await sleep(2500);
+  await shot('08-watch');
+
+  // 8. Сервер 1С и СУБД (демо: сервер 1С + MS SQL)
+  await click('.nav-item[data-view="server"]');
+  await sleep(500);
+  await click('#srvRun');
+  await waitFor(`!document.getElementById('srvBody').classList.contains('hidden') && !document.getElementById('srvRun').disabled`, 60000);
+  await sleep(1200);
+  await js(`document.querySelector('.main').scrollTop = 0; true`);
+  await shot('09-server');
+  await scrollTo('#srvFindings');
+  await shot('10-server-findings');
+
+  // 9. Сводный отчёт по нескольким компьютерам
+  await click('.nav-item[data-view="fleet"]');
+  await sleep(500);
+  await click('#fleetDemo');
+  await waitFor(`!document.getElementById('fleetBody').classList.contains('hidden')`, 60000);
+  await sleep(1200);
+  await js(`document.querySelector('.main').scrollTop = 0; true`);
+  await shot('11-fleet');
+
+  // 10. О программе и разработчик
+  await click('.nav-item[data-view="about"]');
+  await sleep(500);
+  await scrollTo('#devCard');
+  await shot('12-developer');
 }
 
 module.exports = { run };

@@ -16,12 +16,17 @@ function ensureWorkDir() {
 }
 
 /** Скрипты лежат в app.asar — PowerShell не может читать оттуда, копируем во временный каталог */
-function materialize(name) {
+function materialize(name, seen) {
   ensureWorkDir();
   const src = path.join(SCRIPTS_DIR, name);
   const content = fs.readFileSync(src, 'utf8');
   const dst = path.join(WORK_DIR, name);
   fs.writeFileSync(dst, '\ufeff' + content.replace(/^\ufeff/, ''), 'utf8');
+  // подключаемые модули: . (Join-Path $PSScriptRoot 'diskprobe.ps1')
+  const done = seen || new Set([name]);
+  for (const m of content.matchAll(/Join-Path \$PSScriptRoot '([\w.-]+\.ps1)'/g)) {
+    if (!done.has(m[1])) { done.add(m[1]); materialize(m[1], done); }
+  }
   return dst;
 }
 
@@ -34,14 +39,21 @@ function baseArgs() {
   return ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass'];
 }
 
+/** Декодирование UTF-8 на уровне потока: многобайтные символы, разрезанные границей блока, не портятся */
+function utf8Streams(child) {
+  if (child.stdout) child.stdout.setEncoding('utf8');
+  if (child.stderr) child.stderr.setEncoding('utf8');
+}
+
 function run(name, args, timeoutMs = 180000) {
   const script = materialize(name);
   return new Promise((resolve) => {
     const child = spawn(PS_EXE, [...baseArgs(), '-File', script, ...args], { windowsHide: true });
+    utf8Streams(child);
     let stdout = '', stderr = '';
     const timer = setTimeout(() => { try { child.kill(); } catch (e) { /* ignore */ } }, timeoutMs);
-    child.stdout.on('data', (d) => { stdout += d.toString('utf8'); });
-    child.stderr.on('data', (d) => { stderr += d.toString('utf8'); });
+    child.stdout.on('data', (d) => { stdout += d; });
+    child.stderr.on('data', (d) => { stderr += d; });
     child.on('error', (err) => { clearTimeout(timer); resolve({ code: -1, stdout, stderr: String(err) }); });
     child.on('close', (code) => { clearTimeout(timer); resolve({ code, stdout, stderr }); });
   });
@@ -88,9 +100,10 @@ async function runJsonElevated(name, input, timeoutMs = 600000) {
   const outer = `try { $p = Start-Process -FilePath ${psQuote(PS_EXE)} -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList ${psQuote(innerArgs)}; exit $p.ExitCode } catch { Write-Error $_.Exception.Message; exit 1223 }`;
   const res = await new Promise((resolve) => {
     const child = spawn(PS_EXE, [...baseArgs(), '-EncodedCommand', encode(outer)], { windowsHide: true });
+    utf8Streams(child);
     let stderr = '';
     const timer = setTimeout(() => { try { child.kill(); } catch (e) { /* ignore */ } }, timeoutMs);
-    child.stderr.on('data', (d) => { stderr += d.toString('utf8'); });
+    child.stderr.on('data', (d) => { stderr += d; });
     child.on('error', (err) => { clearTimeout(timer); resolve({ code: -1, stderr: String(err) }); });
     child.on('close', (code) => { clearTimeout(timer); resolve({ code, stderr }); });
   });
@@ -108,24 +121,39 @@ async function runJsonElevated(name, input, timeoutMs = 600000) {
   }
 }
 
-/** Потоковый скрипт (монитор): вызывает onLine для каждой строки JSON */
+/**
+ * Потоковый скрипт (монитор): вызывает onLine для каждой строки JSON.
+ * onExit(code, details) — details содержит хвост stderr/нестандартного вывода для диагностики.
+ */
 function stream(name, args, onLine, onExit) {
   const script = materialize(name);
   const child = spawn(PS_EXE, [...baseArgs(), '-File', script, ...args], { windowsHide: true });
+  utf8Streams(child);
   let buf = '';
+  let errTail = '';
+  let otherTail = '';
+  const keep = (acc, add) => (acc + add).slice(-4000);
   child.stdout.on('data', (d) => {
-    buf += d.toString('utf8');
+    buf += d;
     let idx;
     while ((idx = buf.indexOf('\n')) >= 0) {
       const line = buf.slice(0, idx).trim();
       buf = buf.slice(idx + 1);
-      if (!line || line[0] !== '{') continue;
-      try { onLine(JSON.parse(line)); } catch (e) { /* skip broken line */ }
+      if (!line) continue;
+      if (line[0] !== '{') { otherTail = keep(otherTail, line + '\n'); continue; }
+      try { onLine(JSON.parse(line)); } catch (e) { otherTail = keep(otherTail, line.slice(0, 300) + '\n'); }
     }
   });
-  child.stderr.on('data', () => {});
-  child.on('close', (code) => { if (onExit) onExit(code); });
-  child.on('error', () => { if (onExit) onExit(-1); });
+  child.stderr.on('data', (d) => { errTail = keep(errTail, d); });
+  let exited = false;
+  const done = (code) => {
+    if (exited) return;
+    exited = true;
+    if (onExit) onExit(code, (errTail || otherTail).trim());
+  };
+  child.on('close', (code) => done(code));
+  child.on('error', (err) => { errTail = keep(errTail, String(err && err.message || err)); done(-1); });
+  child.details = () => (errTail || otherTail).trim();
   return child;
 }
 
@@ -142,9 +170,10 @@ function startProcess(exe, args, cwd) {
   ].join('; ');
   return new Promise((resolve, reject) => {
     const child = spawn(PS_EXE, [...baseArgs(), '-EncodedCommand', encode(cmd)], { windowsHide: true });
+    utf8Streams(child);
     let out = '', err = '';
-    child.stdout.on('data', (d) => { out += d.toString('utf8'); });
-    child.stderr.on('data', (d) => { err += d.toString('utf8'); });
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { err += d; });
     child.on('error', reject);
     child.on('close', () => {
       const m = /PID:(\d+)\|(\d+)/.exec(out);
@@ -159,6 +188,7 @@ function closeProcessWindow(pid) {
   const cmd = `$p = Get-Process -Id ${Number(pid)} -ErrorAction SilentlyContinue; if ($p) { [void]$p.CloseMainWindow() }`;
   return new Promise((resolve) => {
     const child = spawn(PS_EXE, [...baseArgs(), '-EncodedCommand', encode(cmd)], { windowsHide: true });
+    utf8Streams(child);
     child.on('close', () => resolve());
     child.on('error', () => resolve());
   });
