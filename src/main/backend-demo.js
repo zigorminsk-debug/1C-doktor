@@ -110,6 +110,10 @@ class DemoBackend {
         { letter: 'D', type: 'local', fs: 'NTFS', sizeGB: 931.5, freeGB: 402.1, media: 'HDD', bus: 'SATA', model: 'WDC WD10EZEX', health: 'Healthy' },
       ],
       systemDrive: 'C',
+      diskProbe: {
+        C: { letter: 'C', read: { n: 160, med: 0.12, p90: 0.21, min: 0.07 }, write: { n: 80, med: 0.34, p90: 0.62, min: 0.2 } },
+        D: { letter: 'D', read: { n: 140, med: 9.6, p90: 15.8, min: 2.1 }, write: { n: 80, med: 12.4, p90: 19.7, min: 5.3 } },
+      },
       power: this.applied.has('power_high') ? { guid: '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c', name: 'Высокая производительность', hasBattery: false } : { guid: '381b4222-f694-41f0-9685-ff5bb260df2e', name: 'Сбалансированная', hasBattery: false },
       antivirus: {
         defender: { realtime: true, serviceEnabled: true, exclusionsReadable: true, exclusionPath: this.applied.has('defender_exclusions') ? ['C:\\Program Files\\1cv8', 'C:\\Program Files (x86)\\1cv8', 'C:\\Users\\buh\\AppData\\Roaming\\1C\\1cv8', 'C:\\Users\\buh\\AppData\\Local\\1C\\1cv8', 'D:\\Bases\\Buh'] : [], exclusionProcess: this.applied.has('defender_exclusions') ? ['1cv8.exe', '1cv8c.exe', '1cv8s.exe', '1cestart.exe'] : [] },

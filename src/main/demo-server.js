@@ -56,8 +56,15 @@ function demoServer(state) {
 
   return {
     schema: 1, timestamp: new Date(now).toISOString(), computer: 'SRV1C', errors: [], durationMs: 6200,
-    machine: { caption: 'Microsoft Windows Server 2019 Standard', totalMemMB: 32768, freeMemMB: maxMem < 2147483647 ? 5400 : 1720, cpu: 'Intel(R) Xeon(R) Silver 4210R CPU @ 2.40GHz', cores: 10, logical: 20, isVirtual: true,
+    machine: { caption: 'Microsoft Windows Server 2019 Standard', totalMemMB: 32768, freeMemMB: maxMem < 2147483647 ? 5400 : 1720, cpu: 'Intel(R) Xeon(R) Silver 4210R CPU @ 2.40GHz', cores: 10, logical: 20, isVirtual: true, hypervisor: 'vmware',
       powerGuid: highPerf ? '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c' : '381b4222-f694-41f0-9685-ff5bb260df2e' },
+    vm: { isVirtual: true, hypervisor: 'vmware', manufacturer: 'VMware, Inc.', model: 'VMware7,1', controllers: ['LSI Adapter, SAS 3000 series, 8-port with 1068'], drivers: ['vmxnet3ndis6', 'vmmemctl'], services: { VMTools: 'Running' }, vmwareMem: { MemoryBalloonedinMB: 0, MemoryLimitinMB: 4294967295 } },
+    // замер: C: и D: — хранилище на SSD, E: — на HDD (VMware все виртуальные диски показывает как HDD)
+    diskProbe: {
+      C: { letter: 'C', read: { n: 160, med: 0.41, p90: 0.9, min: 0.2 }, write: { n: 80, med: 0.8, p90: 1.6, min: 0.4 } },
+      D: { letter: 'D', read: { n: 160, med: 0.35, p90: 0.7, min: 0.18 }, write: { n: 80, med: 0.72, p90: 1.4, min: 0.3 } },
+      E: { letter: 'E', read: { n: 120, med: 11.8, p90: 24.5, min: 3.1 }, write: { n: 80, med: 14.2, p90: 28.9, min: 6.4 } },
+    },
     services: [
       { kind: 'ragent', name: '1C:Enterprise 8.3 Server Agent (x86-64)', display: 'Агент сервера 1С:Предприятия 8.3 (x86-64)', state: 'Running', startMode: 'Auto', account: '.\\USR1CV8', pid: 2210,
         path: '"C:\\Program Files\\1cv8\\8.3.24.1548\\bin\\ragent.exe" -debug -srvc -agent -regport 1541 -port 1540 -range 1560:1591 -d "C:\\Program Files\\1cv8\\srvinfo"',
@@ -65,7 +72,7 @@ function demoServer(state) {
       { kind: 'ras', name: '1C:Enterprise 8.3 Remote Server', display: 'Сервер администрирования 1С', state: 'Running', startMode: 'Auto', account: '.\\USR1CV8', port: 1545 },
       { kind: 'mssql', name: 'MSSQLSERVER', display: 'SQL Server (MSSQLSERVER)', state: 'Running', startMode: 'Auto', account: 'NT Service\\MSSQLSERVER' },
     ],
-    srvinfo: [{ path: 'C:\\Program Files\\1cv8\\srvinfo', agent: '1C:Enterprise 8.3 Server Agent (x86-64)', drive: { letter: 'C', media: 'SSD', bus: 'SAS', model: 'VMware Virtual disk', freeGB: 38.4 },
+    srvinfo: [{ path: 'C:\\Program Files\\1cv8\\srvinfo', agent: '1C:Enterprise 8.3 Server Agent (x86-64)', drive: { letter: 'C', media: 'HDD', bus: 'SAS', model: 'VMware Virtual disk', freeGB: 38.4 },
       clusters: [{ name: 'reg_1541', snccntx: 3.4 * 1024 ** 3, snccntxDirs: 3, infobases: 3, lstBytes: 18400 }] }],
     processes: [
       { name: 'ragent', pid: 2210, ws: 38e6, priv: 30e6 },
@@ -100,13 +107,13 @@ function demoServer(state) {
       databases: [
         { name: 'buh_main', recovery: 'FULL', autoShrink: !noShrink, autoClose: false, autoStats: true, rcsi: false, compat: 150, logWait: 'LOG_BACKUP', dataMB: 48210, logMB: 61340,
           dataFile: 'D:\\SQLData\\buh_main.mdf', logFile: 'E:\\SQLLog\\buh_main_log.ldf', logPercentGrowth: 1, lastFull: iso(864e5 * 0.6), lastLog: null,
-          dataDrive: { letter: 'D', media: 'SSD', bus: 'SAS', model: 'VMware Virtual disk', freeGB: 210 }, logDrive: { letter: 'E', media: 'HDD', bus: 'SAS', model: 'VMware Virtual disk', freeGB: 95 } },
+          dataDrive: { letter: 'D', media: 'HDD', bus: 'SAS', model: 'VMware Virtual disk', freeGB: 210 }, logDrive: { letter: 'E', media: 'HDD', bus: 'SAS', model: 'VMware Virtual disk', freeGB: 95 } },
         { name: 'zup', recovery: 'SIMPLE', autoShrink: false, autoClose: false, autoStats: true, rcsi: false, compat: 150, logWait: 'NOTHING', dataMB: 9820, logMB: 512,
           dataFile: 'D:\\SQLData\\zup.mdf', logFile: 'E:\\SQLLog\\zup_log.ldf', logPercentGrowth: 0, lastFull: iso(864e5 * 0.6), lastLog: null,
-          dataDrive: { letter: 'D', media: 'SSD', bus: 'SAS', model: 'VMware Virtual disk', freeGB: 210 }, logDrive: { letter: 'E', media: 'HDD', bus: 'SAS', model: 'VMware Virtual disk', freeGB: 95 } },
+          dataDrive: { letter: 'D', media: 'HDD', bus: 'SAS', model: 'VMware Virtual disk', freeGB: 210 }, logDrive: { letter: 'E', media: 'HDD', bus: 'SAS', model: 'VMware Virtual disk', freeGB: 95 } },
         { name: 'ut11', recovery: 'SIMPLE', autoShrink: false, autoClose: false, autoStats: true, rcsi: false, compat: 150, logWait: 'NOTHING', dataMB: 21300, logMB: 2048,
           dataFile: 'D:\\SQLData\\ut11.mdf', logFile: 'E:\\SQLLog\\ut11_log.ldf', logPercentGrowth: 0, lastFull: iso(864e5 * 12), lastLog: null,
-          dataDrive: { letter: 'D', media: 'SSD', bus: 'SAS', model: 'VMware Virtual disk', freeGB: 210 }, logDrive: { letter: 'E', media: 'HDD', bus: 'SAS', model: 'VMware Virtual disk', freeGB: 95 } },
+          dataDrive: { letter: 'D', media: 'HDD', bus: 'SAS', model: 'VMware Virtual disk', freeGB: 210 }, logDrive: { letter: 'E', media: 'HDD', bus: 'SAS', model: 'VMware Virtual disk', freeGB: 95 } },
       ],
     }],
     postgres: [],

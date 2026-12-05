@@ -46,7 +46,7 @@ function analyzeTuning({ c, d, selBase, bases, add, param }) {
     found({ id: 'tune.sysmain_off', category: 'system', severity: hddInvolved ? 'warning' : 'info', impact: hddInvolved ? 'medium' : 'low',
       title: smOff ? 'Служба SysMain (Superfetch) отключена' : 'Отключена предварительная загрузка программ (Prefetch)',
       details: 'SysMain и Prefetch заранее загружают в память файлы часто запускаемых программ, в том числе платформы 1С. Их отключают «оптимизаторы» и старые советы для SSD, но на практике без них холодный запуск 1С медленнее'
-        + (hddInvolved ? ', особенно с жёсткого диска (HDD): платформа читает сотни DLL вразброс.' : '; на SSD разница меньше.'),
+        + (hddInvolved ? `, особенно с медленного диска (${os.isVirtual ? 'виртуальный диск на медленном хранилище' : 'HDD'}): платформа читает сотни DLL вразброс.` : '; на SSD разница меньше.'),
       recommendation: 'Включите службу SysMain (тип запуска «Автоматически») и Prefetch (EnablePrefetcher = 3) — кнопкой ниже.',
       fix: { action: 'sysmain_on', params: {}, admin: true, label: 'Включить SysMain и Prefetch' } });
   }
@@ -100,7 +100,8 @@ function analyzeTuning({ c, d, selBase, bases, add, param }) {
   }
   const wcOn = (tn.writeCache || []).filter((w) => w.cacheEnabled === true).length;
   const wcOff = (tn.writeCache || []).filter((w) => w.cacheEnabled === false).length;
-  if (wcOn || wcOff) param('Диски', 'Кэширование записи', wcOff ? `отключено на ${wcOff} из ${wcOn + wcOff} дисков` : 'включено');
+  if (os.isVirtual && (wcOn || wcOff)) param('Диски', 'Кэширование записи', 'виртуальные диски — кэш записи задаётся на хосте (в Windows ВМ не настраивается)');
+  else if (wcOn || wcOff) param('Диски', 'Кэширование записи', wcOff ? `отключено на ${wcOff} из ${wcOn + wcOff} дисков` : 'включено');
 
   // ---------------- служба DNS-клиента
   const dc = tn.dnsCache;

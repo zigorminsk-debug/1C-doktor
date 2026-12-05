@@ -46,7 +46,7 @@ h1{margin:0 0 4px;font-size:26px} h2{margin:32px 0 12px;font-size:19px;border-bo
 .kpis{display:flex;gap:12px;flex-wrap:wrap}.kpi{flex:1;min-width:150px}.kpi b{display:block;font-size:24px;margin-top:4px}
 .f{border-left:4px solid;padding:12px 16px;margin:8px 0;background:#fff;border-radius:8px}
 .f .t{font-weight:600}.badge{display:inline-block;font-size:11px;padding:2px 8px;border-radius:10px;color:#fff;margin-right:8px;vertical-align:middle}
-.rec{margin-top:6px;color:#244}.det{margin-top:4px;color:#505a6e;font-size:14px;word-break:break-word}
+.rec{margin-top:6px;color:#244;white-space:pre-line}.det{margin-top:4px;color:#505a6e;font-size:14px;word-break:break-word}
 table{width:100%;border-collapse:collapse;font-size:14px}td{padding:6px 8px;border-bottom:1px solid #eef1f6;vertical-align:top}td:first-child{color:#6b7385;width:40%}
 .score{font-size:48px;font-weight:700}
 </style></head><body><div class="wrap">

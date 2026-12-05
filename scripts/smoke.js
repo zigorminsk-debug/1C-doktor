@@ -74,6 +74,22 @@ const notice = (text, quiet) => { console.log(text); if (gha && !quiet) console.
   assert.strictEqual(sb.host, 'localhost');
   assert.strictEqual(sb.port, 1541);
   notice(JSON.stringify({ os: c.os, cpu: c.cpu, power: c.power, disks: c.disks, av: c.antivirus, bases: c.bases, durationMs: c.durationMs, errors: c.errors }), true);
+  // v1.6: определение ВМ и замер реальной скорости дисков
+  assert.ok(!(c.errors || []).some((e) => /^(vm|diskProbe)/.test(e)), 'vm/diskProbe без ошибок: ' + JSON.stringify(c.errors));
+  assert.ok(c.diskProbe && !c.diskProbe.error, 'diskProbe: ' + JSON.stringify(c.diskProbe));
+  {
+    const sysL = String(c.systemDrive || 'C').toUpperCase();
+    const pr = c.diskProbe[sysL];
+    assert.ok(pr && pr.read && pr.read.n >= 20 && pr.read.med > 0, 'замер чтения системного диска: ' + JSON.stringify(pr));
+    assert.ok(pr.write && pr.write.n >= 10 && pr.write.med > 0, 'замер записи системного диска: ' + JSON.stringify(pr));
+    if (c.os.isVirtual) {
+      assert.ok(c.vm && c.vm.isVirtual && c.vm.hypervisor, 'гипервизор определён: ' + JSON.stringify(c.vm));
+      for (const dk of c.disks.filter((x) => x.type === 'local')) assert.strictEqual(dk.virtual, true, 'диск ВМ помечен виртуальным: ' + JSON.stringify(dk));
+    }
+    const left = fs.readdirSync(os.tmpdir()).filter((f) => /^1c-doktor-disktest-/.test(f));
+    assert.strictEqual(left.length, 0, 'временные файлы замера удалены');
+    notice('vm/diskProbe: ' + JSON.stringify({ vm: c.vm, diskProbe: c.diskProbe, disks: c.disks.map((x) => ({ letter: x.letter, media: x.media, mediaReported: x.mediaReported, virtual: x.virtual, bus: x.bus, model: x.model })) }));
+  }
 
   step('monitor.ps1');
   const tMon = Date.now();
@@ -344,6 +360,8 @@ const notice = (text, quiet) => { console.log(text); if (gha && !quiet) console.
     fake.close();
     const { analyzeServer } = require('../src/core/server');
     const a = analyzeServer(data, {});
+    assert.ok(!(data.errors || []).some((e) => /^diskProbe/.test(e)), 'server diskProbe без ошибок: ' + JSON.stringify(data.errors));
+    notice('server vm/probe: ' + JSON.stringify({ machine: data.machine, vm: data.vm, diskProbe: data.diskProbe }).slice(0, 2500));
     notice(`ms=${Date.now() - t0} roles=${a.summary.roles.join(',')} services=${JSON.stringify((data.services || []).map((x) => x.kind + ':' + x.name + ':' + x.state))} mssql=${JSON.stringify(data.mssql || []).slice(0, 600)} pg=${(data.postgres || []).length} ` +
       `rac=${JSON.stringify({ reach: data.rac.reach, exe: data.rac.exe, ver: data.rac.agentVersion, clusters: (data.rac.clusters || []).length })} procs=${a.summary.processes.length} sessions=${a.summary.sessions && a.summary.sessions.total} machine=${JSON.stringify(data.machine)} errors=${JSON.stringify(data.errors)}\n` +
       `score=${a.score} ` + a.findings.map((f) => `[${f.severity}] ${f.title}`).join('; '));
@@ -374,8 +392,11 @@ const notice = (text, quiet) => { console.log(text); if (gha && !quiet) console.
   assert.ok(typeof r.analysis.score === 'number');
   if (r.collect.os && r.collect.os.isVirtual) {
     // на виртуальной машине CI: виртуальные адаптеры и диски не дают ложных советов
-    const fake = r.analysis.findings.filter((f) => f.id === 'tune.nic_power' || f.id.startsWith('tune.write_cache'));
+    const fake = r.analysis.findings.filter((f) => ['tune.nic_power', 'disk.system_hdd', 'disk.onec_hdd', 'ib.hdd', 'disk.hot', 'disk.ssd_wear', 'sys.ram_single_channel', 'sys.ram_slow'].includes(f.id) || f.id.startsWith('tune.write_cache'));
     assert.strictEqual(fake.length, 0, 'ложные советы на ВМ: ' + fake.map((f) => f.title).join('; '));
+    assert.ok(r.analysis.findings.some((f) => f.id === 'system.virtual'), 'находка про ВМ');
+    const vmF = r.analysis.findings.filter((f) => /^(system\.virtual|vm\.|disk\.system_|ib\.)/.test(f.id));
+    notice('VM findings:\n' + vmF.map((f) => `[${f.severity}] ${f.id}: ${f.title}\n${f.details}\n>> ${f.recommendation}`).join('\n\n').slice(0, 3800));
   }
   notice(`score=${r.analysis.score} findings=${r.analysis.findings.length}\n` + r.analysis.findings.map((f) => `[${f.severity}] ${f.title}`).join('\n'));
 

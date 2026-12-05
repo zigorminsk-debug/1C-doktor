@@ -16,12 +16,17 @@ function ensureWorkDir() {
 }
 
 /** Скрипты лежат в app.asar — PowerShell не может читать оттуда, копируем во временный каталог */
-function materialize(name) {
+function materialize(name, seen) {
   ensureWorkDir();
   const src = path.join(SCRIPTS_DIR, name);
   const content = fs.readFileSync(src, 'utf8');
   const dst = path.join(WORK_DIR, name);
   fs.writeFileSync(dst, '\ufeff' + content.replace(/^\ufeff/, ''), 'utf8');
+  // подключаемые модули: . (Join-Path $PSScriptRoot 'diskprobe.ps1')
+  const done = seen || new Set([name]);
+  for (const m of content.matchAll(/Join-Path \$PSScriptRoot '([\w.-]+\.ps1)'/g)) {
+    if (!done.has(m[1])) { done.add(m[1]); materialize(m[1], done); }
+  }
   return dst;
 }
 

@@ -87,6 +87,9 @@ function Normalize-Media($v) {
 $inp = $null
 try { $inp = [IO.File]::ReadAllText($InputFile) | ConvertFrom-Json } catch {}
 
+# virtual machine detection and disk latency probe
+. (Join-Path $PSScriptRoot 'storage.ps1')
+
 $result = @{ schema = 1; timestamp = (Get-Date).ToString('o'); errors = @() }
 $sw = [Diagnostics.Stopwatch]::StartNew()
 
@@ -111,6 +114,15 @@ try {
         isVirtual      = ([string]$cs.Model -match 'Virtual|VMware|KVM|QEMU|HVM|Xen|VirtualBox') -or ([string]$cs.Manufacturer -match 'QEMU|Xen|innotek|VMware|Parallels')
     }
 } catch { $result.errors += "os: $($_.Exception.Message)" }
+try {
+    $vmi = Get-VmInfo
+    $result.vm = $vmi
+    if ($result.os) {
+        if ($vmi.isVirtual) { $result.os.isVirtual = $true }
+        $result.os.hypervisor = [string]$vmi.hypervisor
+    }
+} catch { $result.errors += "vm: $($_.Exception.Message)" }
+$isVm = [bool]($result.os -and $result.os.isVirtual)
 
 try {
     $pf = @()
@@ -176,10 +188,15 @@ try {
                 $info = $physical[[string]$part.DiskNumber]
                 if ($info) {
                     $d.media = $info.media; $d.bus = $info.bus; $d.model = $info.model; $d.health = $info.health
-                    if ($d.media -eq 'Unspecified' -and $d.bus -eq 'NVMe') { $d.media = 'SSD' }
+                    # Inside a VM the media type is reported by the virtual controller, not by the real storage:
+                    # Hyper-V says Unspecified, VMware/KVM usually HDD even on SSD/NVMe. Do not trust it there.
+                    $d.virtual = (($isVm -and $d.bus -ne 'USB') -or ([string]$d.model -match $script:VirtualDiskModel))
+                    $d.mediaReported = $d.media
+                    if (-not $d.virtual -and $d.media -eq 'Unspecified' -and $d.bus -eq 'NVMe') { $d.media = 'SSD' }
                 }
             } catch {}
         }
+        if ($d.type -eq 'local' -and $null -eq $d.virtual) { $d.virtual = $isVm }
         $disks += $d
         $diskByLetter[$letter.ToUpperInvariant()] = $d
     }
@@ -828,6 +845,37 @@ try {
     } catch {}
     $result.exploit = $ep
 } catch { $result.errors += "exploit: $($_.Exception.Message)" }
+
+# ---------------- real disk speed (random 4 KB read / write-through write latency) ----------------
+try {
+    $targets = @{}
+    $addTarget = {
+        param([string]$path, [bool]$canWrite)
+        if (-not $path -or $path -notmatch '^([A-Za-z]):') { return }
+        $L = $Matches[1].ToUpperInvariant()
+        if (-not $diskByLetter.ContainsKey($L) -or $diskByLetter[$L].type -ne 'local') { return }
+        if (-not $targets.ContainsKey($L)) { $targets[$L] = @{ letter = $L; readFiles = New-Object System.Collections.ArrayList; writeDirs = New-Object System.Collections.ArrayList } }
+        [void]$targets[$L].readFiles.Add($path)
+        if ($canWrite) { [void]$targets[$L].writeDirs.Add($path) }
+    }
+    $sysL = ([string]$env:SystemDrive).Substring(0, 1).ToUpperInvariant()
+    & $addTarget $env:TEMP $true
+    & $addTarget (Join-Path $env:SystemRoot 'System32') $false
+    if ($result.locations) {
+        foreach ($pl in @($result.locations.platform)) { if ($pl) { & $addTarget (Join-Path ([string]$pl.real) 'bin') $false } }
+        & $addTarget ([string]$result.locations.temp.real) $true
+        & $addTarget ([string]$result.locations.localAppData.real) $true
+    }
+    foreach ($bb in @($result.bases)) {
+        if ($bb -and $bb.type -eq 'file' -and $bb.exists -and -not $bb.unc) {
+            & $addTarget (Join-Path ([string]$bb.path) '1Cv8.1CD') $false
+            & $addTarget ([string]$bb.path) $true
+        }
+    }
+    foreach ($dd in @($result.disks)) { if ($dd -and $dd.type -eq 'local' -and $dd.letter) { & $addTarget ($dd.letter + ':\') $false } }
+    $order = @($targets.Keys | Sort-Object { if ($_ -eq $sysL) { 0 } else { 1 } }, { $_ }) | Select-Object -First 6
+    $result.diskProbe = Invoke-DiskProbe @($order | ForEach-Object { $targets[$_] })
+} catch { $result.errors += "diskProbe: $($_.Exception.Message)" }
 
 # ---------------- Windows performance tuning (v1.4) ----------------
 try {

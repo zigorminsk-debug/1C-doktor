@@ -4,6 +4,8 @@
  * (службы ragent/ras, рабочие процессы rphost, srvinfo, кластер, MS SQL Server, PostgreSQL).
  */
 const { fmtBytes, fmtMs } = require('./format');
+const { normalizeServer, hypervisorOf, mediaText, latencyText } = require('./storage');
+const { analyzeVm, vmSlowStorageRecommendation } = require('./checks-vm');
 
 const SERVER_CATEGORIES = {
   srv_host: 'Компьютер сервера',
@@ -62,9 +64,12 @@ function pgBytes(v, defUnit) {
 
 function driveText(d) {
   if (!d) return '';
-  const media = d.media && d.media !== 'Unspecified' ? d.media : 'тип не определён';
-  return `${d.letter}: (${media}${d.model ? ', ' + d.model : ''})`;
+  const lat = latencyText(d);
+  return `${d.letter}: (${mediaText(d)}${d.model ? ', ' + d.model : ''}${lat ? ', ' + lat : ''})`;
 }
+
+/** «на HDD» / «на медленном виртуальном диске» */
+function slowWhere(dr) { return dr.virtual ? `медленном виртуальном диске ${dr.letter}: (скорость HDD)` : `HDD (${dr.letter}:)`; }
 
 function daysAgo(iso, now) {
   if (!iso) return null;
@@ -88,6 +93,8 @@ function excluded(list, p) {
 function analyzeServer(data, opt) {
   const o = opt || {};
   const d = data || {};
+  normalizeServer(d);
+  const hv = d.machine && d.machine.isVirtual ? hypervisorOf(d) : '';
   const now = o.now || Date.parse(d.timestamp || '') || Date.now();
   const findings = [];
   const params = [];
@@ -149,9 +156,13 @@ function analyzeServer(data, opt) {
       details: `Рабочие процессы 1С занимают ${fmtBytes(summary.memory.rphostBytes)}, СУБД — ${fmtBytes(summary.memory.sqlBytes)}.`,
       recommendation: 'Ограничьте память СУБД (max server memory / shared_buffers), настройте перезапуск рабочих процессов по памяти или добавьте ОЗУ.' });
   }
-  if (hasLocalRole && mach.isVirtual) {
-    add({ id: 'srv.vm', category: 'srv_host', severity: 'info', impact: 'low', title: 'Сервер работает в виртуальной машине',
-      recommendation: 'Зарезервируйте за ВМ память и процессор (без overcommit), используйте паравиртуальные диски и сетевые адаптеры, диски — на SSD.' });
+  if (mach.isVirtual) {
+    const seen = new Map();
+    const remember = (dr) => { if (dr && dr.letter && dr.type !== 'network') seen.set(String(dr.letter).toUpperCase(), dr); };
+    for (const s of d.srvinfo || []) remember(s.drive);
+    for (const ms of d.mssql || []) for (const db of ms.databases || []) { remember(db.dataDrive); remember(db.logDrive); }
+    for (const pg of d.postgres || []) remember(pg.drive);
+    analyzeVm({ hv, vm: d.vm, cpuName: mach.cpu, totalMemMB: mach.totalMemMB, disks: [...seen.values()], server: !!hasLocalRole, category: 'srv_host', group: 'Компьютер', add, param });
   }
 
   // ======================== СЛУЖБА СЕРВЕРА 1С ========================
@@ -197,9 +208,10 @@ function analyzeServer(data, opt) {
     const ibs = (s.clusters || []).reduce((t, c) => t + (c.infobases || 0), 0);
     param('Сервер 1С', `srvinfo ${s.path}`, `${driveText(s.drive)}; кэш сеансов (snccntx): ${fmtBytes(sncc)}; каталогов баз: ${ibs}`);
     if (s.drive && s.drive.media === 'HDD') {
-      add({ id: 'srv.srvinfo_hdd', category: 'srv_onec', severity: 'warning', impact: 'high', title: `Каталог кластера srvinfo находится на HDD (${s.drive.letter}:)`,
-        details: `${s.path}. В srvinfo хранятся сеансовые данные, кэш конфигураций и полнотекстовый индекс — диск с ними используется постоянно.`,
-        recommendation: 'Перенесите srvinfo на SSD: остановите службу, скопируйте каталог и укажите новый путь в ключе -d параметров службы.' });
+      add({ id: 'srv.srvinfo_hdd', category: 'srv_onec', severity: 'warning', impact: 'high', title: `Каталог кластера srvinfo находится на ${slowWhere(s.drive)}`,
+        details: `${s.path}. В srvinfo хранятся сеансовые данные, кэш конфигураций и полнотекстовый индекс — диск с ними используется постоянно.${latencyText(s.drive) ? ` Замер диска: ${latencyText(s.drive)}.` : ''}`,
+        recommendation: s.drive.virtual ? vmSlowStorageRecommendation(hv, { db: true })
+          : 'Перенесите srvinfo на SSD: остановите службу, скопируйте каталог и укажите новый путь в ключе -d параметров службы.' });
     }
     if (s.drive && s.drive.freeGB !== null && s.drive.freeGB !== undefined && s.drive.freeGB < 10) {
       add({ id: 'srv.srvinfo_free', category: 'srv_onec', severity: 'warning', impact: 'high', title: `На диске ${s.drive.letter}: со srvinfo мало места: ${s.drive.freeGB} ГБ`,
@@ -482,8 +494,10 @@ function analyzeServer(data, opt) {
           recommendation: 'Без актуальной статистики оптимизатор строит плохие планы. Включите AUTO_UPDATE_STATISTICS или настройте регламентное обновление статистики.' });
       }
       if (db.dataDrive && db.dataDrive.media === 'HDD') {
-        add({ id: `sql.hdd.${key}`, category: 'srv_mssql', severity: 'warning', impact: 'high', title: `Файлы базы ${db.name} лежат на HDD (${db.dataDrive.letter}:)`,
-          details: db.dataFile || '', recommendation: 'Перенесите файлы данных и журнала транзакций на SSD/NVMe — это самый заметный способ ускорить сервер СУБД.' });
+        add({ id: `sql.hdd.${key}`, category: 'srv_mssql', severity: 'warning', impact: 'high', title: `Файлы базы ${db.name} лежат на ${slowWhere(db.dataDrive)}`,
+          details: (db.dataFile || '') + (latencyText(db.dataDrive) ? `. Замер диска: ${latencyText(db.dataDrive)} (у SSD — меньше 1 мс).` : ''),
+          recommendation: db.dataDrive.virtual ? vmSlowStorageRecommendation(hv, { db: true })
+            : 'Перенесите файлы данных и журнала транзакций на SSD/NVMe — это самый заметный способ ускорить сервер СУБД: ALTER DATABASE [база] SET OFFLINE; скопируйте .mdf/.ldf; ALTER DATABASE [база] MODIFY FILE (NAME = логическое_имя, FILENAME = \'новый путь\'); ALTER DATABASE [база] SET ONLINE.' });
       }
       if (db.logDrive && db.logDrive.media === 'HDD' && !(db.dataDrive && db.dataDrive.media === 'HDD')) logHdd.push(db);
       if (db.recovery === 'FULL' && (lastLog === null || lastLog > 1) && db.logMB > Math.max(1024, db.dataMB * 0.5)) {
@@ -502,9 +516,10 @@ function analyzeServer(data, opt) {
     }
     if (logHdd.length) {
       const letters = [...new Set(logHdd.map((db) => db.logDrive.letter + ':'))].join(', ');
-      add({ id: `sql.loghdd.${inst}`, category: 'srv_mssql', severity: 'warning', impact: 'medium', title: `Журналы транзакций на HDD (${letters}): ${logHdd.map((db) => db.name).join(', ')}`,
-        details: logHdd.map((db) => db.logFile).filter(Boolean).join('; '),
-        recommendation: 'Каждая транзакция 1С ждёт записи в журнал. Перенесите файлы .ldf на SSD — проведение документов и обмены ускорятся.' });
+      const vLog = logHdd.some((db) => db.logDrive.virtual);
+      add({ id: `sql.loghdd.${inst}`, category: 'srv_mssql', severity: 'warning', impact: 'medium', title: `Журналы транзакций на ${vLog ? 'медленном виртуальном диске' : 'HDD'} (${letters}): ${logHdd.map((db) => db.name).join(', ')}`,
+        details: logHdd.map((db) => db.logFile).filter(Boolean).join('; ') + (latencyText(logHdd[0].logDrive) ? `. Замер диска: ${latencyText(logHdd[0].logDrive)}.` : ''),
+        recommendation: 'Каждая транзакция 1С ждёт записи в журнал. ' + (vLog ? vmSlowStorageRecommendation(hv, { db: true }) : 'Перенесите файлы .ldf на SSD — проведение документов и обмены ускорятся.') });
     }
   }
 
@@ -565,8 +580,10 @@ function analyzeServer(data, opt) {
         recommendation: 'Для ускорения записи безопаснее synchronous_commit = off, а fsync оставить включённым.' });
     }
     if (pg.drive && pg.drive.media === 'HDD') {
-      add({ id: `pg.hdd.${name}`, category: 'srv_pg', severity: 'warning', impact: 'high', title: `Каталог данных PostgreSQL на HDD (${pg.drive.letter}:)`,
-        details: pg.dataDir, recommendation: 'Перенесите каталог данных на SSD/NVMe.' });
+      add({ id: `pg.hdd.${name}`, category: 'srv_pg', severity: 'warning', impact: 'high', title: `Каталог данных PostgreSQL на ${slowWhere(pg.drive)}`,
+        details: (pg.dataDir || '') + (latencyText(pg.drive) ? `. Замер диска: ${latencyText(pg.drive)}.` : ''),
+        recommendation: pg.drive.virtual ? vmSlowStorageRecommendation(hv, { db: true })
+          : 'Перенесите каталог данных на SSD/NVMe: остановите службу PostgreSQL, скопируйте каталог data, в параметрах службы (ключ -D) укажите новый путь и запустите службу.' });
     }
   }
 

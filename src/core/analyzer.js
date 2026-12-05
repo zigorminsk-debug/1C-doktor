@@ -7,6 +7,8 @@ const { parseKeyValue, parseLogcfg, parseNethasp, compareVersions } = require('.
 const { fmtBytes, fmtMs, fmtMB } = require('./format');
 const { analyzeExtra } = require('./checks-extra');
 const { analyzeTuning } = require('./checks-tuning');
+const { normalizeCollect, hypervisorOf, mediaText, latencyText, steps } = require('./storage');
+const { analyzeVm, vmSlowStorageRecommendation } = require('./checks-vm');
 
 const GB = 1024 ** 3;
 const MB = 1024 ** 2;
@@ -62,8 +64,7 @@ function placeDiskText(pl) {
   const dk = pl.disk;
   if (!dk) return 'диск не определён';
   if (dk.type === 'network') return 'сетевой диск' + (dk.letter ? ` ${dk.letter}:` : '');
-  const media = dk.media === 'SSD' ? 'SSD' : dk.media === 'HDD' ? 'HDD' : 'тип не определён';
-  return `диск ${dk.letter}: ${media}`;
+  return `диск ${dk.letter}: ${mediaText(dk)}`;
 }
 
 /** Список мест, важных для скорости запуска: Windows, платформа, кэш, настройки, TEMP */
@@ -197,7 +198,9 @@ function analyzeLaunchDeep(m, st, c, selBase, add, param) {
       add({ id: 'launch.cpu_throttled', category: 'launch', severity: 'warning', impact: 'high',
         title: `Процессор работал на пониженной частоте во время запуска (${st.cpuPerf.avg}% от номинала)`,
         details: 'Во время запуска 1С процессор снижал частоту: экономичный план электропитания, перегрев или ограничение питания.' + (battery ? ' Ноутбук работал от батареи.' : ''),
-        recommendation: 'Включите план «Высокая производительность»' + (battery ? ', подключите зарядное устройство' : '') + ', проверьте охлаждение (пыль, термопаста) и настройки BIOS.' });
+        recommendation: c.os && c.os.isVirtual
+          ? 'Включите план «Высокая производительность» в Windows этой ВМ и на хосте виртуализации, проверьте, что у ВМ нет ограничения процессора (Limit/«Резерв» в настройках ВМ) и что хост не перегружен другими ВМ.'
+          : 'Включите план «Высокая производительность»' + (battery ? ', подключите зарядное устройство' : '') + ', проверьте охлаждение (пыль, термопаста) и настройки BIOS.' });
     }
   }
 
@@ -339,6 +342,9 @@ function needsAdminForPath(p, paths) {
 function analyze(input) {
   const d = input.discover || {};
   const c = input.collect || {};
+  normalizeCollect(c);
+  const isVm = !!(c.os && c.os.isVirtual);
+  const hv = isVm ? hypervisorOf(c) : '';
   const m = input.measurement || null;
   const ctx = input.context || {};
   const bases = input.bases || [];
@@ -517,10 +523,6 @@ function analyze(input) {
       add({ id: 'system.pagefile', category: 'system', severity: 'warning', impact: 'medium', title: 'Файл подкачки отключён',
         details: 'При нехватке оперативной памяти 1С может завершаться с ошибкой или работать медленно.', recommendation: 'Включите автоматический выбор размера файла подкачки (Система → Дополнительные параметры → Быстродействие → Виртуальная память).' });
     }
-    if (os.isVirtual) {
-      add({ id: 'system.virtual', category: 'system', severity: 'info', title: 'Компьютер является виртуальной машиной',
-        details: 'Скорость 1С зависит от выделенных ресурсов (vCPU, память, тип хранилища) и нагрузки на хост.' });
-    }
     if (c.startupItems > 20) {
       add({ id: 'system.startup', category: 'system', severity: 'info', title: `Много программ в автозагрузке: ${c.startupItems}`,
         recommendation: 'Отключите ненужные программы в Диспетчере задач → Автозагрузка.' });
@@ -536,7 +538,8 @@ function analyze(input) {
     const perf = cpu.performancePercent;
     if (perf && perf < 60) {
       add({ id: 'system.cpu_throttle', category: 'system', severity: 'info', impact: 'medium', title: `Процессор работает на ${perf}% от номинальной частоты`,
-        details: 'Частота снижена режимом энергосбережения или перегревом.', recommendation: 'Включите план электропитания «Высокая производительность», проверьте систему охлаждения.' });
+        details: isVm ? 'В виртуальной машине это значит, что хост снижает частоту (экономичный режим электропитания хоста) или ограничивает процессор ВМ.' : 'Частота снижена режимом энергосбережения или перегревом.',
+        recommendation: isVm ? 'Включите «Высокую производительность» в Windows ВМ и на хосте (в BIOS хоста — режим Performance), снимите ограничение процессора в настройках ВМ.' : 'Включите план электропитания «Высокая производительность», проверьте систему охлаждения.' });
     }
   }
 
@@ -562,7 +565,8 @@ function analyze(input) {
   const sysDisk = disks.find((x) => x.letter && x.letter.toUpperCase() === sysLetter);
   for (const dk of disks) {
     if (dk.type === 'local' || dk.type === 'network') {
-      param('Диски', `Диск ${dk.letter}:`, `${dk.type === 'network' ? 'сетевой ' + (dk.remote || '') : (dk.media || '?') + (dk.bus ? ' / ' + dk.bus : '')}, свободно ${dk.freeGB} из ${dk.sizeGB} ГБ`);
+      const lat = dk.type === 'network' ? '' : latencyText(dk);
+      param('Диски', `Диск ${dk.letter}:`, `${dk.type === 'network' ? 'сетевой ' + (dk.remote || '') : mediaText(dk) + (dk.bus ? ' / ' + dk.bus : '') + (dk.model ? ' / ' + dk.model : '') + (lat ? ` (${lat})` : '')}, свободно ${dk.freeGB} из ${dk.sizeGB} ГБ`);
     }
   }
   // Где физически лежат файлы, от которых зависит скорость запуска 1С
@@ -580,27 +584,57 @@ function analyze(input) {
   const onecFast = onec.filter((pl) => pl.media === 'SSD');
   const ssdDisk = disks.find((x) => x.type === 'local' && x.media === 'SSD' && x.letter);
   const listPlaces = (arr) => arr.map((pl) => `${pl.label} — ${pl.real} (${placeDiskText(pl)})`).join('; ');
+  const lat = (dk) => (latencyText(dk) ? ` Замер: ${latencyText(dk)}.` : '');
   if (sysDisk) {
-    if (sysDisk.media === 'HDD') {
-      const parts = ['С системного диска при каждом запуске 1С читаются файлы Windows и системные библиотеки.'];
+    if (sysDisk.media === 'HDD' && sysDisk.virtual) {
+      const parts = [`Виртуальный диск ${sysLetter}: отвечает со скоростью жёсткого диска.${lat(sysDisk)} У SSD задержка чтения 0,05–0,5 мс, у SSD через гипервизор — до 1 мс, у HDD — 5–15 мс. Значит, файл виртуального диска лежит на HDD (или RAID из HDD) либо хранилище хоста перегружено другими ВМ.`];
+      if (onecHdd.length) parts.push(`На этом же медленном хранилище: ${listPlaces(onecHdd)}.`);
+      if (onecFast.length) parts.push(`На быстром диске: ${listPlaces(onecFast)}.`);
+      add({ id: 'disk.system_slow_vm', category: 'disk', severity: 'warning', impact: onecHdd.length ? 'high' : 'medium', title: `Системный диск ${sysLetter}: виртуальной машины работает медленно, как HDD`,
+        details: parts.join(' '),
+        recommendation: (ssdDisk && onecHdd.length ? `Быстро: ${moveAdvice(onecHdd, ssdDisk)}\nПравильно — перенести виртуальный диск на SSD хоста. ` : '') + vmSlowStorageRecommendation(hv) });
+    } else if (sysDisk.media === 'HDD') {
+      const parts = ['С системного диска при каждом запуске 1С читаются файлы Windows и системные библиотеки.' + lat(sysDisk)];
       if (onecHdd.length) parts.push(`На жёстком диске также находятся: ${listPlaces(onecHdd)}.`);
       if (onecFast.length) parts.push(`Уже на SSD: ${listPlaces(onecFast)}.`);
       parts.push('Запуск 1С с HDD обычно в 3–5 раз медленнее, чем с SSD.');
-      add({ id: 'disk.system_hdd', category: 'disk', severity: 'warning', impact: onecHdd.length ? 'high' : 'medium', title: `Системный диск ${sysLetter}: — HDD (жёсткий диск)`,
+      add({ id: 'disk.system_hdd', category: 'disk', severity: 'warning', impact: onecHdd.length ? 'high' : 'medium', title: `Системный диск ${sysLetter}: — HDD (жёсткий диск)${sysDisk.mediaSource === 'probe' ? ', определено по скорости' : ''}`,
         details: parts.join(' '),
         recommendation: onecHdd.length
           ? `Установите SSD для системы и программ. Если это невозможно — ${moveAdvice(onecHdd, ssdDisk)}`
           : 'Файлы 1С уже вынесены на SSD — это правильно. Для дальнейшего ускорения перенесите на SSD систему (Windows).' });
     } else if (sysDisk.media === 'SSD') {
-      add({ id: 'disk.system_ssd', category: 'disk', severity: 'ok', title: `Системный диск ${sysLetter}: — SSD` });
+      add({ id: 'disk.system_ssd', category: 'disk', severity: 'ok', title: `Системный диск ${sysLetter}: — ${mediaText(sysDisk)}${latencyText(sysDisk) ? ` (${latencyText(sysDisk)})` : ''}` });
+      if (sysDisk.slowSsd) {
+        add({ id: 'disk.ssd_slow', category: 'disk', severity: 'warning', impact: 'medium', title: `SSD ${sysLetter}: отвечает медленно${sysDisk.probe && sysDisk.probe.read ? ` (чтение ${latencyText(sysDisk)})` : ''}`,
+          details: `${sysDisk.model ? sysDisk.model + '. ' : ''}Для SSD нормальная задержка случайного чтения 0,05–0,5 мс. Частые причины: диск заполнен больше чем на 85%, перегрев, износ, дешёвая память без собственного кэша, старая прошивка, режим IDE вместо AHCI в BIOS.`,
+          recommendation: steps([
+            'Освободите на диске не меньше 15–20% места.',
+            'Проверьте износ и температуру бесплатной программой CrystalDiskInfo (crystalmark.info): «Техсостояние» должно быть «Хорошо», температура — ниже 60 °C.',
+            'Обновите прошивку SSD утилитой производителя (Samsung Magician, Crucial Storage Executive, Kingston SSD Manager, WD Dashboard).',
+            'В BIOS/UEFI режим контроллера SATA должен быть AHCI (или NVMe), а не IDE/Legacy.',
+            'Если после этого задержка не ниже 1 мс — замените накопитель.',
+          ]) });
+      }
+    } else if (sysDisk.virtual && sysDisk.speed === 'medium') {
+      add({ id: 'disk.system_vm_medium', category: 'disk', severity: 'info', impact: 'medium', title: `Системный диск ${sysLetter}: виртуальной машины — средняя скорость, медленнее локального SSD`,
+        details: `${lat(sysDisk).trim()} Это быстрее HDD, но медленнее SSD (меньше 1 мс). Так бывает при сетевом хранилище (iSCSI, NFS, SMB), «тонких» дисках, работе поверх снимков (контрольных точек) или перегрузке хоста другими ВМ.`,
+        recommendation: vmSlowStorageRecommendation(hv) });
     }
   }
   const onecHddOther = sysDisk && sysDisk.media === 'HDD' ? [] : onecHdd;
   if (onecHddOther.length) {
     const letters = [...new Set(onecHddOther.map((pl) => pl.disk && pl.disk.letter).filter(Boolean))].map((l) => l + ':').join(', ');
-    add({ id: 'disk.onec_hdd', category: 'disk', severity: 'warning', impact: 'high', title: `Файлы 1С находятся на жёстком диске (HDD) ${letters}`,
-      details: `На медленном механическом диске: ${listPlaces(onecHddOther)}. 1С при запуске читает и записывает тысячи мелких файлов — на HDD это в разы медленнее, чем на SSD.`,
-      recommendation: moveAdvice(onecHddOther, ssdDisk) });
+    const virt = onecHddOther.some((pl) => pl.disk && pl.disk.virtual);
+    if (virt) {
+      add({ id: 'disk.onec_slow_vm', category: 'disk', severity: 'warning', impact: 'high', title: `Файлы 1С находятся на медленном виртуальном диске ${letters}`,
+        details: `По замеру диск отвечает со скоростью HDD: ${listPlaces(onecHddOther)}.${onecHddOther[0].disk ? lat(onecHddOther[0].disk) : ''} 1С при запуске читает и записывает тысячи мелких файлов.`,
+        recommendation: (ssdDisk ? `Быстро: ${moveAdvice(onecHddOther, ssdDisk)}\nПравильно — перенести виртуальный диск на SSD хоста. ` : '') + vmSlowStorageRecommendation(hv) });
+    } else {
+      add({ id: 'disk.onec_hdd', category: 'disk', severity: 'warning', impact: 'high', title: `Файлы 1С находятся на жёстком диске (HDD) ${letters}`,
+        details: `На медленном механическом диске: ${listPlaces(onecHddOther)}. 1С при запуске читает и записывает тысячи мелких файлов — на HDD это в разы медленнее, чем на SSD.`,
+        recommendation: moveAdvice(onecHddOther, ssdDisk) });
+    }
   }
   const onecNet = onec.filter((pl) => pl.media === 'network' && pl.key !== 'platform');
   if (onecNet.length) {
@@ -618,6 +652,11 @@ function analyze(input) {
       add({ id: 'disk.health', category: 'disk', severity: 'critical', impact: 'high', title: `Состояние системного диска: ${sysDisk.health}`,
         recommendation: 'Срочно сделайте резервную копию данных и замените диск.' });
     }
+  }
+
+  // ======================== ВИРТУАЛЬНАЯ МАШИНА ========================
+  if (isVm) {
+    analyzeVm({ hv, vm: c.vm, cpuName: cpu && cpu.name, totalMemMB: os && os.totalMemMB, disks, server: false, category: 'system', group: 'Система', add, param });
   }
 
   // ======================== АНТИВИРУС ========================
@@ -848,11 +887,15 @@ function analyze(input) {
           add({ id: 'net.wifi_file', category: 'network', severity: 'critical', impact: 'high', title: 'Файловая база по сети через Wi-Fi',
             details: 'Работа с файловой базой через беспроводную сеть очень медленная и грозит повреждением базы при обрывах связи.', recommendation: 'Подключите компьютер кабелем (1 Гбит/с).' });
         }
+      } else if (info.drive && info.drive.media === 'HDD' && info.drive.virtual) {
+        add({ id: 'ib.slow_vm', category: 'infobase', severity: 'warning', impact: 'high', title: `База находится на медленном виртуальном диске ${info.letter}: (скорость HDD)`,
+          details: `Файловая СУБД 1С выполняет множество случайных операций чтения и записи.${latencyText(info.drive) ? ` Замер диска: ${latencyText(info.drive)} (у SSD — меньше 1 мс).` : ''}`,
+          recommendation: vmSlowStorageRecommendation(hv, { db: true }) });
       } else if (info.drive && info.drive.media === 'HDD') {
         add({ id: 'ib.hdd', category: 'infobase', severity: 'warning', impact: 'high', title: `База находится на жёстком диске (HDD) ${info.letter}:`,
-          details: 'Файловая СУБД 1С выполняет множество случайных операций чтения — на HDD это в разы медленнее, чем на SSD.', recommendation: 'Перенесите каталог базы на SSD.' });
+          details: 'Файловая СУБД 1С выполняет множество случайных операций чтения — на HDD это в разы медленнее, чем на SSD.' + (latencyText(info.drive) ? ` Замер: ${latencyText(info.drive)}.` : ''), recommendation: 'Перенесите каталог базы на SSD: скопируйте папку базы (когда в ней никто не работает) и в списке баз 1С измените путь («Изменить» → «Каталог информационной базы»).' });
       } else if (info.drive && info.drive.media === 'SSD') {
-        add({ id: 'ib.ssd', category: 'infobase', severity: 'ok', title: `База расположена на SSD (${info.letter}:)` });
+        add({ id: 'ib.ssd', category: 'infobase', severity: 'ok', title: `База расположена на ${info.drive.virtual ? 'быстром виртуальном диске' : 'SSD'} (${info.letter}:)${latencyText(info.drive) ? ` — ${latencyText(info.drive)}` : ''}` });
       }
       if (info.cdSize > 10 * GB) {
         add({ id: 'ib.size', category: 'infobase', severity: 'warning', impact: 'medium', title: `Большой размер файловой базы: ${fmtBytes(info.cdSize)}`,

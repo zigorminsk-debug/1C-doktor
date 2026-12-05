@@ -183,7 +183,7 @@ canvas { width: 100%; display: block; }
 .tag.high { color: #ff9ca0; border-color: rgba(239, 79, 86, .4); }
 .tag.medium { color: #ffcf7a; border-color: rgba(245, 165, 36, .4); }
 .f-details { color: #b5bccd; margin-top: 6px; line-height: 1.5; font-size: 13px; word-break: break-word; }
-.f-rec { margin-top: 8px; line-height: 1.5; font-size: 13px; color: #dfe5f5; }
+.f-rec { margin-top: 8px; line-height: 1.5; font-size: 13px; color: #dfe5f5; white-space: pre-line; }
 .f-rec::before { content: "Решение: "; color: var(--accent); font-weight: 600; }
 .f-fix { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
 .f-fix .state { font-size: 12px; }

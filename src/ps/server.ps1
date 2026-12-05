@@ -42,13 +42,22 @@ function Test-Tcp([string]$hostName, [int]$port, [int]$timeoutMs = 2000) {
     } catch { return @{ ok = $false; error = [string]$_.Exception.InnerException.Message } } finally { $c.Close() }
 }
 
+# virtual machine detection and disk latency probe
+. (Join-Path $PSScriptRoot 'storage.ps1')
+$vmInfo = $null
+try { $vmInfo = Get-VmInfo } catch {}
+$isVm = [bool]($vmInfo -and $vmInfo.isVirtual)
+$probeTargets = @{}
+
 $mediaMap = @{ '0' = 'Unspecified'; '3' = 'HDD'; '4' = 'SSD'; '5' = 'SCM' }
 $physical = @{}
 foreach ($pd in (Get-PhysicalDisk -ErrorAction SilentlyContinue)) {
     $m = [string]$pd.MediaType
     if ($mediaMap.ContainsKey($m)) { $m = $mediaMap[$m] }
-    if ((-not $m -or $m -eq 'Unspecified') -and [string]$pd.BusType -eq 'NVMe') { $m = 'SSD' }
-    $physical[[string]$pd.DeviceId] = @{ media = $m; bus = [string]$pd.BusType; model = [string]$pd.FriendlyName }
+    $virt = (($isVm -and [string]$pd.BusType -ne 'USB') -or ([string]$pd.FriendlyName -match $script:VirtualDiskModel))
+    $rep = $m
+    if (-not $virt -and (-not $m -or $m -eq 'Unspecified') -and [string]$pd.BusType -eq 'NVMe') { $m = 'SSD' }
+    $physical[[string]$pd.DeviceId] = @{ media = $m; mediaReported = $rep; virtual = $virt; bus = [string]$pd.BusType; model = [string]$pd.FriendlyName }
 }
 function Get-DriveMedia([string]$path) {
     if ($path -notmatch '^([A-Za-z]):') { return $null }
@@ -58,7 +67,13 @@ function Get-DriveMedia([string]$path) {
         $info = $physical[[string]$part.DiskNumber]
         $free = $null
         try { $free = [math]::Round((Get-PSDrive -Name $letter).Free / 1GB, 1) } catch {}
-        if ($info) { return @{ letter = $letter.ToUpperInvariant(); media = $info.media; bus = $info.bus; model = $info.model; freeGB = $free } }
+        $L = $letter.ToUpperInvariant()
+        if (-not $probeTargets.ContainsKey($L)) { $probeTargets[$L] = @{ letter = $L; readFiles = New-Object System.Collections.ArrayList; writeDirs = New-Object System.Collections.ArrayList } }
+        [void]$probeTargets[$L].readFiles.Add($path)
+        $dir = $path
+        if (Test-Path -LiteralPath $path -PathType Leaf) { $dir = Split-Path -Parent $path }
+        [void]$probeTargets[$L].writeDirs.Add($dir)
+        if ($info) { return @{ letter = $L; media = $info.media; mediaReported = $info.mediaReported; virtual = $info.virtual; bus = $info.bus; model = $info.model; freeGB = $free } }
     } catch {}
     return @{ letter = $letter.ToUpperInvariant(); media = 'Unspecified' }
 }
@@ -110,8 +125,10 @@ try {
     $result.machine = @{
         caption = [string]$os.Caption; totalMemMB = [math]::Round($cs.TotalPhysicalMemory / 1MB); freeMemMB = [math]::Round($os.FreePhysicalMemory / 1KB)
         cpu = [string]$cpu[0].Name; cores = ($cpu | Measure-Object -Property NumberOfCores -Sum).Sum; logical = ($cpu | Measure-Object -Property NumberOfLogicalProcessors -Sum).Sum
-        isVirtual = ([string]$cs.Model -match 'Virtual|VMware|KVM|HVM|Xen|QEMU')
+        isVirtual = (([string]$cs.Model -match 'Virtual|VMware|KVM|HVM|Xen|QEMU') -or $isVm)
+        hypervisor = $(if ($vmInfo) { [string]$vmInfo.hypervisor } else { '' })
     }
+    if ($isVm) { $result.vm = $vmInfo }
     $out = (& powercfg.exe /getactivescheme) -join ' '
     if ($out -match '([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})') { $result.machine.powerGuid = $Matches[1].ToLowerInvariant() }
 } catch { $result.errors += "machine: $($_.Exception.Message)" }
@@ -321,6 +338,16 @@ WHERE d.database_id > 4 GROUP BY d.name, d.recovery_model_desc, d.is_auto_shrink
     }
     $result.postgres = $pgRes
 }
+
+# ---------------- real disk speed of the drives with srvinfo / DBMS files ----------------
+try {
+    if ($probeTargets.Count -gt 0) {
+        $sysL = ([string]$env:SystemDrive).Substring(0, 1).ToUpperInvariant()
+        if ($probeTargets.ContainsKey($sysL)) { [void]$probeTargets[$sysL].writeDirs.Insert(0, [string]$env:TEMP) }
+        $order = @($probeTargets.Keys | Sort-Object) | Select-Object -First 6
+        $result.diskProbe = Invoke-DiskProbe @($order | ForEach-Object { $probeTargets[$_] })
+    }
+} catch { $result.errors += "diskProbe: $($_.Exception.Message)" }
 
 $result.durationMs = [math]::Round($sw.Elapsed.TotalMilliseconds)
 Write-JsonFile $result $OutFile

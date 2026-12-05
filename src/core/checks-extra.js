@@ -329,8 +329,11 @@ function analyzeExtra({ c, d, selBase, selInstall, bases, add, param }) {
 
   // ---------------- SMART и TRIM
   const sm = c.smart;
+  const isVm = !!(c.os && c.os.isVirtual);
   if (sm) {
     for (const dk of sm.disks || []) {
+      // у виртуальных дисков нет SMART: тип, износ и температура — выдумка виртуального контроллера
+      if (isVm || /virtual|vmware|qemu|vbox|virtio|msft/i.test(dk.model || '')) continue;
       const vals = [];
       if (dk.wear !== undefined && dk.wear !== null) vals.push(`износ ${dk.wear}%`);
       if (dk.temperature) vals.push(`${dk.temperature} °C`);
@@ -355,16 +358,21 @@ function analyzeExtra({ c, d, selBase, selInstall, bases, add, param }) {
         recommendation: 'Срочно сделайте резервную копию баз и документов и замените диск.' });
     }
     if (sm.access === false) param('Диски', 'SMART', 'подробные показатели доступны при запуске программы от имени администратора');
-    const hasSsd = (c.disks || []).some((x) => x.media === 'SSD') || (sm.disks || []).some((x) => x.media === 'SSD');
-    if (sm.trimDisabled && hasSsd) {
-      add({ id: 'disk.trim_off', category: 'disk', severity: 'warning', impact: 'medium', title: 'TRIM для SSD отключён',
-        details: 'Без TRIM SSD со временем заметно замедляет запись.', recommendation: 'Выполните от администратора: fsutil behavior set DisableDeleteNotify 0' });
+    const hasSsd = (c.disks || []).some((x) => x.media === 'SSD') || (!isVm && (sm.disks || []).some((x) => x.media === 'SSD'));
+    if (sm.trimDisabled && (hasSsd || isVm)) {
+      add({ id: 'disk.trim_off', category: 'disk', severity: 'warning', impact: 'medium', title: isVm ? 'TRIM (освобождение блоков) в Windows отключён' : 'TRIM для SSD отключён',
+        details: isVm
+          ? 'Windows не сообщает хранилищу об удалённых данных. «Тонкие» (динамические) виртуальные диски на хосте только растут, а SSD хоста со временем замедляет запись.'
+          : 'Без TRIM SSD со временем заметно замедляет запись.',
+        recommendation: 'Выполните в командной строке от имени администратора: fsutil behavior set DisableDeleteNotify 0, затем «Оптимизация дисков» → выберите диск → «Оптимизировать».'
+          + (isVm ? ' На хосте для диска ВМ также должно быть разрешено освобождение блоков (Proxmox — «Discard», VMware — тонкий диск на VMFS 6, Hyper-V — включено по умолчанию для VHDX).' : '') });
     }
   }
 
   // ---------------- модули памяти
   const mm = c.memoryModules;
-  if (mm && (mm.modules || []).length) {
+  // в виртуальной машине «модули памяти» и их частота — условность гипервизора
+  if (mm && (mm.modules || []).length && !isVm) {
     const mods = mm.modules;
     param('Система', 'Модули памяти', mods.map((x) => `${fmtMB(x.sizeMB)}${x.configured || x.speed ? ` ${x.configured || x.speed} МГц` : ''}${x.slot ? ` (${x.slot})` : ''}`).join('; ') + (mm.slots ? `; слотов: ${mm.slots}` : ''));
     if (mods.length === 1 && mm.slots >= 2) {
