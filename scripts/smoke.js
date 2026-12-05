@@ -64,9 +64,9 @@ const notice = (text, quiet) => { console.log(text); if (gha && !quiet) console.
   assert.ok(c.tuning && Array.isArray(c.tuning.writeCache), 'collect.tuning');
   assert.ok(c.tuning.sysMain && c.tuning.tcpAutoTuning && c.tuning.dnsCache, 'tuning: SysMain, TCP, DNS: ' + JSON.stringify(c.tuning));
   assert.ok(!(c.errors || []).some((e) => /^tuning/.test(e)), 'tuning без ошибок');
-  notice('tuning: ' + JSON.stringify(c.tuning).slice(0, 3000));
+  notice('tuning: ' + JSON.stringify(c.tuning).slice(0, 3000), true);
   notice('extra2: ' + JSON.stringify({ searchIndex: c.searchIndex, exploit: c.exploit, power: c.power, dc: c.time.dc }).slice(0, 3500), true);
-  notice('extra: ' + JSON.stringify({ printers: c.printers, proxy: c.proxy, time: c.time, netFolders: c.netFolders, smb: c.smb, events: c.events, smart: c.smart, memoryModules: c.memoryModules, sessions: c.sessions, defenderExtra: c.defenderExtra, errors: c.errors }).slice(0, 3500));
+  notice('extra: ' + JSON.stringify({ printers: c.printers, proxy: c.proxy, time: c.time, netFolders: c.netFolders, smb: c.smb, events: c.events, smart: c.smart, memoryModules: c.memoryModules, sessions: c.sessions, defenderExtra: c.defenderExtra, errors: c.errors }).slice(0, 3500), true);
   const fb = c.bases.find((b) => b.id === 'a');
   assert.strictEqual(fb.exists, true, 'файловая база найдена (путь с кириллицей и пробелами)');
   assert.strictEqual(fb.cdSize, 1024 * 1024, 'размер 1Cv8.1CD');
@@ -157,7 +157,7 @@ const notice = (text, quiet) => { console.log(text); if (gha && !quiet) console.
     const wins = mine.flatMap((x) => (x.wins || []).filter((w) => w.pid === fake.pid));
     const conns = mine.flatMap((x) => (x.conns || []).filter((cn) => cn.pid === fake.pid));
     const winErr = got.map((x) => x.winError).find(Boolean);
-    notice(`samples=${got.length} with1c=${mine.length} wins=${JSON.stringify([...new Set(wins.map((w) => w.title + (w.hung ? ' [hung]' : '')))])} conns=${JSON.stringify([...new Set(conns.map((cn) => `${cn.ra}:${cn.rp} ${cn.st}`))])} winError=${winErr || ''}`);
+    notice(`samples=${got.length} with1c=${mine.length} wins=${JSON.stringify([...new Set(wins.map((w) => w.title + (w.hung ? ' [hung]' : '')))])} conns=${JSON.stringify([...new Set(conns.map((cn) => `${cn.ra}:${cn.rp} ${cn.st}`))])} winError=${winErr || ''}`, true);
     assert.ok(mine.length > 0, 'монитор видит процесс 1cv8c');
     assert.ok(wins.some((w) => w.title === 'Doktor Smoke 1C'), 'окно процесса 1С найдено: ' + (winErr || ''));
     assert.ok(conns.length > 0, 'соединения процесса 1С собраны');
@@ -196,7 +196,7 @@ const notice = (text, quiet) => { console.log(text); if (gha && !quiet) console.
       { id: '4', action: 'unknown_action', params: {} },
     ],
   }, 120000);
-  notice(JSON.stringify(res));
+  notice(JSON.stringify(res), true);
   assert.ok(res.find((r) => r.id === '1').ok, 'set_conf');
   const txt = fs.readFileSync(conf, 'utf8');
   assert.ok(/^\ufeff/.test(txt), 'BOM сохранён');
@@ -213,7 +213,7 @@ const notice = (text, quiet) => { console.log(text); if (gha && !quiet) console.
     const before = c.tuning;
     const items = ['sysmain_on', 'tcp_autotuning', 'ntfs_lastaccess', 'power_throttling_off', 'dnscache_on', 'fast_startup_off'].map((a) => ({ id: a, action: a, params: {} }));
     const tr = await ps.runJson('fix.ps1', { items }, 120000);
-    notice('tuning fix: ' + JSON.stringify(tr));
+    notice('tuning fix: ' + JSON.stringify(tr), true);
     for (const a of ['tcp_autotuning', 'ntfs_lastaccess', 'power_throttling_off', 'dnscache_on']) {
       const r = tr.find((x) => x.id === a);
       assert.ok(r && r.ok, a + ': ' + (r && r.error));
@@ -235,7 +235,7 @@ const notice = (text, quiet) => { console.log(text); if (gha && !quiet) console.
     assert.ok(back[0].ok, 'restore: ' + back[0].error);
     const c3 = await ps.runJson('collect.ps1', { bases: [] }, 300000);
     const t3 = c3.tuning || {};
-    notice('tuning after restore: ' + JSON.stringify({ before: { sysMain: before.sysMain, lastAccess: before.lastAccess, pt: before.powerThrottlingOff, dns: before.dnsCache, fs: before.fastStartup }, after: { sysMain: t3.sysMain, lastAccess: t3.lastAccess, pt: t3.powerThrottlingOff, dns: t3.dnsCache, fs: t3.fastStartup } }));
+    notice('tuning after restore: ' + JSON.stringify({ before: { sysMain: before.sysMain, lastAccess: before.lastAccess, pt: before.powerThrottlingOff, dns: before.dnsCache, fs: before.fastStartup }, after: { sysMain: t3.sysMain, lastAccess: t3.lastAccess, pt: t3.powerThrottlingOff, dns: t3.dnsCache, fs: t3.fastStartup } }), true);
     assert.strictEqual(t3.sysMain.startType, before.sysMain.startType, 'SysMain: прежний тип запуска');
     assert.strictEqual(t3.powerThrottlingOff, before.powerThrottlingOff, 'PowerThrottling: прежнее значение');
     assert.deepStrictEqual(t3.lastAccess, before.lastAccess, 'NTFS last access: прежний режим');
@@ -262,7 +262,7 @@ const notice = (text, quiet) => { console.log(text); if (gha && !quiet) console.
     } else notice('Защитник недоступен: ' + dx[0].error, true);
     // сетевые адаптеры: только сбор данных (перезапуск адаптера разорвал бы связь с CI)
     assert.ok(Array.isArray(c3.tuning.nics), 'tuning.nics');
-    notice('nics: ' + JSON.stringify(c3.tuning.nics).slice(0, 1500));
+    notice('nics: ' + JSON.stringify(c3.tuning.nics).slice(0, 1500), true);
   }
 
   step('fix.ps1: временный технологический журнал (techlog_on / techlog_off)');
@@ -293,7 +293,7 @@ const notice = (text, quiet) => { console.log(text); if (gha && !quiet) console.
     fs.mkdirSync(ni, { recursive: true });
     fs.writeFileSync(path.join(ni, 'a.txt'), 'x');
     const nr = await ps.runJson('fix.ps1', { items: [{ id: 'ni', action: 'not_indexed', params: { paths: [path.dirname(ni)] } }] }, 60000);
-    notice('off: ' + JSON.stringify(off) + '\nnot_indexed: ' + JSON.stringify(nr));
+    notice('off: ' + JSON.stringify(off) + '\nnot_indexed: ' + JSON.stringify(nr), true);
     assert.ok(nr[0].ok && nr[0].result.items >= 3, 'not_indexed');
   }
 
@@ -309,7 +309,7 @@ const notice = (text, quiet) => { console.log(text); if (gha && !quiet) console.
     const readCl = () => { try { return fs.readFileSync(out, 'utf8').replace(/^\ufeff/, '').trim(); } catch (e) { return ''; } };
     let cl = '';
     for (let i = 0; i < 90 && !(cl = readCl()).includes('Out-File'); i++) await new Promise((r) => setTimeout(r, 500));
-    notice(cl);
+    notice(cl, true);
     assert.ok(cl.includes('Out-File'), 'аргументы переданы');
   } else {
     notice('pwsh не найден — пропуск');
@@ -333,7 +333,7 @@ const notice = (text, quiet) => { console.log(text); if (gha && !quiet) console.
     const st1 = await schedule.weeklyStatus();
     const dis = await schedule.disableWeekly();
     const st2 = await schedule.weeklyStatus();
-    notice('watch: ' + JSON.stringify(recs[recs.length - 1]) + `\nschtasks: enable=${JSON.stringify(en)} status=${JSON.stringify(st1)} disable=${JSON.stringify(dis)} after=${JSON.stringify(st2)}`);
+    notice('watch: ' + JSON.stringify(recs[recs.length - 1]) + `\nschtasks: enable=${JSON.stringify(en)} status=${JSON.stringify(st1)} disable=${JSON.stringify(dis)} after=${JSON.stringify(st2)}`, true);
     assert.ok(st1.enabled, 'задание создано');
     assert.ok(!st2.enabled, 'задание удалено');
   }

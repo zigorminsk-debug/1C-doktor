@@ -15,7 +15,7 @@ const VIRTUAL_DISK_RE = /virtual|vmware|qemu|vbox|virtio|red hat|xensrc|\bxen\b|
 
 // задержка случайного чтения 4 КБ (медиана), мс
 const READ_FAST = 1.2; // SSD/NVMe, в т.ч. через гипервизор
-const READ_SLOW = 4; // HDD, RAID из HDD, перегруженное хранилище
+const READ_SLOW = 6; // HDD (7200 об/мин — 8–12 мс, 10–15 тыс. об/мин — 4–7 мс), RAID из HDD, перегруженное хранилище
 // задержка записи 4 КБ со сквозной записью (если чтение измерить не удалось), мс
 const WRITE_FAST = 1.5;
 const WRITE_SLOW = 8;

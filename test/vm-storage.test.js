@@ -111,7 +111,7 @@ test('физический компьютер: замер уточняет «н�
 });
 
 test('медленный SSD на физическом ПК — находка с инструкцией', () => {
-  const c = vmCollect({ media: 'SSD', bus: 'SATA', model: 'Cheap SSD', readMs: 6, writeMs: 9 });
+  const c = vmCollect({ media: 'SSD', bus: 'SATA', model: 'Cheap SSD', readMs: 7, writeMs: 9 });
   c.os.isVirtual = false; delete c.os.hypervisor; c.vm = { isVirtual: false }; c.disks[0].virtual = false;
   const r = run(c);
   assert.ok(byId(r, 'disk.ssd_slow'));

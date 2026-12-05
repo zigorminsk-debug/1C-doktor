@@ -587,7 +587,7 @@ function analyze(input) {
   const lat = (dk) => (latencyText(dk) ? ` Замер: ${latencyText(dk)}.` : '');
   if (sysDisk) {
     if (sysDisk.media === 'HDD' && sysDisk.virtual) {
-      const parts = [`Виртуальный диск ${sysLetter}: отвечает со скоростью жёсткого диска.${lat(sysDisk)} У SSD задержка чтения 0,05–0,5 мс, у SSD через гипервизор — до 1 мс, у HDD — 5–15 мс. Значит, файл виртуального диска лежит на HDD (или RAID из HDD) либо хранилище хоста перегружено другими ВМ.`];
+      const parts = [`Виртуальный диск ${sysLetter}: отвечает со скоростью жёсткого диска.${lat(sysDisk)} У SSD задержка чтения 0,05–0,5 мс, у SSD через гипервизор — до 1 мс, у HDD — 6–15 мс. Значит, файл виртуального диска лежит на HDD (или RAID из HDD) либо хранилище хоста перегружено другими ВМ.`];
       if (onecHdd.length) parts.push(`На этом же медленном хранилище: ${listPlaces(onecHdd)}.`);
       if (onecFast.length) parts.push(`На быстром диске: ${listPlaces(onecFast)}.`);
       add({ id: 'disk.system_slow_vm', category: 'disk', severity: 'warning', impact: onecHdd.length ? 'high' : 'medium', title: `Системный диск ${sysLetter}: виртуальной машины работает медленно, как HDD`,
@@ -618,7 +618,7 @@ function analyze(input) {
       }
     } else if (sysDisk.virtual && sysDisk.speed === 'medium') {
       add({ id: 'disk.system_vm_medium', category: 'disk', severity: 'info', impact: 'medium', title: `Системный диск ${sysLetter}: виртуальной машины — средняя скорость, медленнее локального SSD`,
-        details: `${lat(sysDisk).trim()} Это быстрее HDD, но медленнее SSD (меньше 1 мс). Так бывает при сетевом хранилище (iSCSI, NFS, SMB), «тонких» дисках, работе поверх снимков (контрольных точек) или перегрузке хоста другими ВМ.`,
+        details: `${lat(sysDisk).trim()} Это быстрее HDD, но медленнее SSD (меньше 1 мс). Так бывает при сетевом хранилище (iSCSI, NFS, SMB, облачные диски Azure/AWS уровня «Стандартный»), «тонких» дисках, работе поверх снимков (контрольных точек) или перегрузке хоста другими ВМ.`,
         recommendation: vmSlowStorageRecommendation(hv) });
     }
   }

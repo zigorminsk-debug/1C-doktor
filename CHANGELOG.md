@@ -4,6 +4,11 @@
 Номера выпусков назначаются автоматически при каждом push (последний тег + 1 к патчу);
 подробный список коммитов каждого выпуска — на странице [Releases](https://github.com/zigorminsk-debug/1C-doktor/releases).
 
+## [1.6.1] — 2026-12-05
+### Исправлено
+- Порог «скорость как у HDD» для дисков поднят с 4 до 6 мс задержки чтения. Сетевые и облачные SSD-хранилища (2–5 мс, проверено на ВМ Azure)
+  теперь показываются как «средняя скорость» с инструкцией, а не как жёсткий диск.
+
 ## [1.6.0] — 2026-12-03
 ### Исправлено
 - **Виртуальные машины на SSD больше не считаются «машинами на HDD».** В ВМ Windows видит виртуальный контроллер, а не настоящее
@@ -243,6 +248,7 @@
 - История замеров, сравнение «было → стало», экспорт отчёта в HTML/JSON.
 - Установщик `setup.exe` (NSIS), сборка в GitHub Actions с дымовым тестом на Windows.
 
+[1.6.1]: https://github.com/zigorminsk-debug/1C-doktor/releases/tag/v1.6.1
 [1.6.0]: https://github.com/zigorminsk-debug/1C-doktor/releases/tag/v1.6.0
 [1.5.2]: https://github.com/zigorminsk-debug/1C-doktor/releases/tag/v1.5.2
 [1.5.1]: https://github.com/zigorminsk-debug/1C-doktor/releases/tag/v1.5.1
