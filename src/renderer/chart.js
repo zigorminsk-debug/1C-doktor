@@ -4,7 +4,10 @@
   function setupCanvas(canvas) {
     const dpr = window.devicePixelRatio || 1;
     const w = canvas.clientWidth || canvas.parentElement.clientWidth || 600;
-    const h = Number(canvas.getAttribute('height')) || 200;
+    // Высоту в CSS-пикселях запоминаем один раз: присваивание canvas.height ниже меняет и атрибут height,
+    // и при масштабе экрана Windows больше 100% график рос бы при каждой перерисовке (белый прямоугольник).
+    if (!canvas.dataset.cssHeight) canvas.dataset.cssHeight = String(Number(canvas.getAttribute('height')) || 200);
+    const h = Math.min(Number(canvas.dataset.cssHeight) || 200, 1000);
     if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
       canvas.width = Math.round(w * dpr);
       canvas.height = Math.round(h * dpr);

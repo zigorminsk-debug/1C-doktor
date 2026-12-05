@@ -454,10 +454,24 @@
       if (m.firstWindowMs !== null) mk.push({ t: m.launchAt + m.firstWindowMs, label: 'окно', color: '#8fb4ff' });
       mk.push({ t: m.launchAt + m.readyMs, label: 'готово', color: '#34c27a' });
       resChart.setMarkers(mk);
+    } else if (m) {
+      // замер был, но готовность 1С не определена — объясняем, а не показываем пустую полосу
+      const why = {
+        exited: '1С закрылась раньше, чем была готова к работе: время запуска не измерено. Причина — в находках ниже.',
+        not_started: 'Процесс 1С не запустился: время запуска не измерено. Причина — в находках ниже.',
+        cancelled: 'Замер отменён: время запуска не измерено.',
+      }[m.status] || 'Готовность 1С к работе не определена: время запуска не измерено.';
+      tl.innerHTML = `<div class="tl-empty">${esc(why)}</div>`;
+      const series = (m.series || []).filter((p) => !m.launchAt || p.t >= m.launchAt - 4000);
+      resChart.setOrigin(m.launchAt || null);
+      resChart.setData(series);
+      resChart.setMarkers(m.launchAt ? [{ t: m.launchAt, label: 'запуск', color: '#ffcd1c' }] : []);
+      $('#resChart').classList.toggle('hidden', series.length < 2);
     } else {
       tl.innerHTML = '';
       resChart.setData([]);
     }
+    if (m && m.readyMs) $('#resChart').classList.remove('hidden');
 
     // серия замеров
     const ri = $('#runsInfo');
