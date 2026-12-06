@@ -4,7 +4,10 @@
   function setupCanvas(canvas) {
     const dpr = window.devicePixelRatio || 1;
     const w = canvas.clientWidth || canvas.parentElement.clientWidth || 600;
-    const h = Number(canvas.getAttribute('height')) || 200;
+    // Высоту в CSS-пикселях запоминаем один раз: присваивание canvas.height ниже меняет и атрибут height,
+    // и при масштабе экрана Windows больше 100% график рос бы при каждой перерисовке (белый прямоугольник).
+    if (!canvas.dataset.cssHeight) canvas.dataset.cssHeight = String(Number(canvas.getAttribute('height')) || 200);
+    const h = Math.min(Number(canvas.dataset.cssHeight) || 200, 1000);
     if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
       canvas.width = Math.round(w * dpr);
       canvas.height = Math.round(h * dpr);
@@ -42,9 +45,11 @@
       const pw = w - l - r, ph = h - t - b;
       ctx.clearRect(0, 0, w, h);
       const pts = this.points;
-      let yMax = 100;
+      let yMax = this.o.yMin || 100;
       for (const p of pts) for (const s of this.o.series) if (p[s.key] > yMax) yMax = p[s.key];
-      yMax = Math.ceil(yMax / 50) * 50;
+      const yStep = this.o.yStep || 50;
+      yMax = this.o.yFixed || Math.ceil(yMax / yStep) * yStep;
+      const yFmt = this.o.yFmt || ((v) => Math.round(v) + '%');
       const t0 = pts.length ? pts[0].t : Date.now();
       const tEnd = pts.length ? pts[pts.length - 1].t : t0;
       const span = Math.max(this.o.minWindowMs, tEnd - t0);
@@ -62,16 +67,31 @@
         const y = Y(v);
         ctx.beginPath(); ctx.moveTo(l, y + 0.5); ctx.lineTo(w - r, y + 0.5); ctx.stroke();
         ctx.textAlign = 'right';
-        ctx.fillText(Math.round(v) + '%', l - 6, y + 4);
+        ctx.fillText(yFmt(v), l - 6, y + 4);
       }
       // time ticks
-      const stepMs = span > 240000 ? 60000 : span > 90000 ? 20000 : span > 40000 ? 10000 : 5000;
       ctx.textAlign = 'center';
-      const firstTick = Math.ceil((t0 - origin) / stepMs) * stepMs;
-      for (let rel = firstTick; origin + rel <= t0 + span; rel += stepMs) {
-        const x = X(origin + rel);
-        if (x < l - 1) continue;
-        ctx.fillText((rel >= 0 ? '' : '−') + Math.abs(Math.round(rel / 1000)) + ' с', x, h - 6);
+      if (this.o.clock) {
+        // ось времени суток: подписи ЧЧ:ММ или ДД.ММ
+        const H = 3600000;
+        const steps = [5 * 60000, 15 * 60000, 30 * 60000, H, 2 * H, 3 * H, 6 * H, 12 * H, 24 * H, 48 * H, 96 * H];
+        const stepMs = steps.find((st) => span / st <= Math.max(3, pw / 80)) || 168 * H;
+        const tz = new Date().getTimezoneOffset() * 60000;
+        for (let tt = Math.ceil((t0 - tz) / stepMs) * stepMs + tz; tt <= t0 + span; tt += stepMs) {
+          const x = X(tt);
+          if (x < l - 1) continue;
+          const d = new Date(tt);
+          const lbl = stepMs >= 24 * H ? d.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit' }) : d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+          ctx.fillText(lbl, x, h - 6);
+        }
+      } else {
+        const stepMs = span > 240000 ? 60000 : span > 90000 ? 20000 : span > 40000 ? 10000 : 5000;
+        const firstTick = Math.ceil((t0 - origin) / stepMs) * stepMs;
+        for (let rel = firstTick; origin + rel <= t0 + span; rel += stepMs) {
+          const x = X(origin + rel);
+          if (x < l - 1) continue;
+          ctx.fillText((rel >= 0 ? '' : '−') + Math.abs(Math.round(rel / 1000)) + ' с', x, h - 6);
+        }
       }
       // markers (подписи близких маркеров разносятся по высоте)
       let lastX = -1e9, row = 0;
@@ -93,9 +113,10 @@
       // series
       for (const s of this.o.series) {
         ctx.beginPath();
+        const gap = this.o.gapMs || Infinity;
         pts.forEach((p, i) => {
           const x = X(p.t), y = Y(p[s.key] || 0);
-          if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+          if (i === 0 || p.t - pts[i - 1].t > gap) ctx.moveTo(x, y); else ctx.lineTo(x, y);
         });
         ctx.strokeStyle = s.color;
         ctx.lineWidth = s.width || 2;

@@ -90,6 +90,7 @@ function summarize(samples, tr, opts) {
     samples: win.length,
     baseline,
     cpu: { avg: round(avg(pick(win, 'cpu'))), max: max(pick(win, 'cpu')) },
+    cpuPerf: pick(win, 'cpuPerf').length ? { avg: round(avg(pick(win, 'cpuPerf'))), min: min(pick(win, 'cpuPerf')), samples: pick(win, 'cpuPerf').length } : null,
     disk: {
       busyAvg: round(avg(pick(win, 'diskBusy'))),
       busyMax: max(pick(win, 'diskBusy')),

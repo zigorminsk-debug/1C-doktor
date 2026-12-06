@@ -5,6 +5,10 @@
  */
 const { parseKeyValue, parseLogcfg, parseNethasp, compareVersions } = require('./parsers');
 const { fmtBytes, fmtMs, fmtMB } = require('./format');
+const { analyzeExtra } = require('./checks-extra');
+const { analyzeTuning } = require('./checks-tuning');
+const { normalizeCollect, hypervisorOf, mediaText, latencyText, steps } = require('./storage');
+const { analyzeVm, vmSlowStorageRecommendation } = require('./checks-vm');
 
 const GB = 1024 ** 3;
 const MB = 1024 ** 2;
@@ -44,6 +48,257 @@ function expandEnv(p, paths) {
     systemdrive: 'C:', userprofile: paths.appData ? paths.appData.replace(/\\AppData\\Roaming$/i, '') : undefined,
   };
   return String(p || '').replace(/%([^%]+)%/g, (all, name) => map[lower(name)] || all);
+}
+
+/** Буква диска / сеть по пути */
+function diskForPath(p, disks) {
+  const s = String(p || '');
+  if (/^\\\\/.test(s)) return { letter: null, type: 'network', remote: s.split('\\').slice(0, 4).join('\\') };
+  const m = /^([A-Za-z]):/.exec(s);
+  if (!m) return null;
+  const L = m[1].toUpperCase();
+  return (disks || []).find((x) => x.letter && x.letter.toUpperCase() === L) || { letter: L, media: 'Unspecified' };
+}
+
+function placeDiskText(pl) {
+  const dk = pl.disk;
+  if (!dk) return 'диск не определён';
+  if (dk.type === 'network') return 'сетевой диск' + (dk.letter ? ` ${dk.letter}:` : '');
+  return `диск ${dk.letter}: ${mediaText(dk)}`;
+}
+
+/** Список мест, важных для скорости запуска: Windows, платформа, кэш, настройки, TEMP */
+function onecPlaces(c, d, selInstall, sysLetter) {
+  const loc = c.locations || {};
+  const out = [];
+  const realOf = (path, list) => {
+    const hit = (list || []).find((x) => x && lower(trimSlash(x.path)) === lower(trimSlash(path)));
+    return (hit && hit.real) || path;
+  };
+  out.push({ key: 'windows', label: 'Windows', path: `${sysLetter}:\\Windows`, real: `${sysLetter}:\\Windows` });
+  const installs = (d && d.installs) || [];
+  const inst = selInstall || installs.slice().sort((a, b) => compareVersions(b.version, a.version))[0];
+  if (inst && inst.path) out.push({ key: 'platform', label: 'Платформа 1С', path: inst.path, real: realOf(inst.path, loc.platform) });
+  const caches = c.caches || [];
+  const local = caches.find((x) => /\\local\\1c\\1cv8$/i.test(trimSlash(x.root)));
+  const roaming = caches.find((x) => /\\roaming\\1c\\1cv8$/i.test(trimSlash(x.root)));
+  const viaLoc = (entry, key) => {
+    if (entry) return { path: entry.root, real: entry.real || entry.root };
+    if (loc[key] && loc[key].path) return { path: loc[key].path + '\\1C\\1cv8', real: (loc[key].real || loc[key].path) + '\\1C\\1cv8' };
+    return null;
+  };
+  const lc = viaLoc(local, 'localAppData');
+  if (lc) out.push(Object.assign({ key: 'cache', label: 'Кэш конфигураций 1С' }, lc));
+  const rc = viaLoc(roaming, 'appData');
+  if (rc) out.push(Object.assign({ key: 'settings', label: 'Настройки и кэш пользователя 1С' }, rc));
+  const tp = (c.temp && c.temp.path) ? { path: c.temp.path, real: c.temp.real || c.temp.path } : (loc.temp && loc.temp.path ? { path: loc.temp.path, real: loc.temp.real || loc.temp.path } : null);
+  if (tp) out.push(Object.assign({ key: 'temp', label: 'Временные файлы (TEMP)' }, tp));
+  return out;
+}
+
+/** Совет, что и как перенести на SSD */
+function moveAdvice(hdd, ssdDisk) {
+  const where = ssdDisk ? `на SSD-диск ${ssdDisk.letter}:` : 'на SSD';
+  const tips = [];
+  if (hdd.some((pl) => pl.key === 'platform')) tips.push(`переустановите платформу 1С ${where} (в установщике укажите папку, например ${ssdDisk ? ssdDisk.letter : 'D'}:\\1cv8)`);
+  if (hdd.some((pl) => pl.key === 'cache' || pl.key === 'settings')) tips.push(`перенесите ${where} профиль пользователя (в нём находится кэш 1С)`);
+  if (hdd.some((pl) => pl.key === 'temp')) tips.push(`перенесите ${where} папку TEMP (переменные среды TEMP и TMP)`);
+  return (tips.length ? tips.join('; ') : `перенесите эти папки ${where}`) + '.';
+}
+
+/** Назначение сетевого порта, к которому обращалась 1С */
+const PORT_ROLES = [
+  [[1540, 1541], 'сервер 1С'], [[1545], 'сервер администрирования 1С (RAS)'], [{ from: 1560, to: 1691 }, 'рабочий процесс сервера 1С'],
+  [[475], 'менеджер лицензий HASP (аппаратный ключ)'], [[80, 8080], 'веб-сервер (HTTP)'], [[443], 'веб-сервер / интернет (HTTPS)'],
+  [[445, 139], 'общая папка (SMB)'], [[1433], 'Microsoft SQL Server'], [[5432], 'PostgreSQL'],
+  [[389, 636, 3268], 'контроллер домена (LDAP)'], [[88], 'контроллер домена (Kerberos)'], [[53], 'DNS'], [[3128, 8888], 'прокси-сервер'],
+];
+function portRole(port) {
+  for (const [r, name] of PORT_ROLES) {
+    if (Array.isArray(r) ? r.includes(port) : port >= r.from && port <= r.to) return name;
+  }
+  return null;
+}
+function isLoopback(a) { return /^(127\.|::1$|::ffff:127\.)/.test(String(a || '')); }
+
+/** Подробный разбор запуска: зависания окна, диалоги, сетевые соединения, частота CPU, серия замеров */
+function analyzeLaunchDeep(m, st, c, selBase, add, param) {
+  const secs = (ms) => fmtMs(ms);
+  // ---- зависания окна
+  if (m.hungMs >= 3000) {
+    const periods = (m.hungPeriods || []).filter((h) => h.ms >= 1000).slice(0, 6)
+      .map((h) => `с ${secs(h.rel)} — ${secs(h.ms)}${h.title ? ` («${h.title}»)` : ''}`).join('; ');
+    add({ id: 'launch.hung', category: 'launch', severity: m.hungMs >= 10000 ? 'warning' : 'info', impact: m.hungMs >= 10000 ? 'high' : 'medium',
+      title: `Окно 1С «не отвечало» ${secs(m.hungMs)} во время запуска`,
+      details: `Интерфейс 1С был заблокирован длительной операцией${periods ? ': ' + periods : ''}. Обычно это ожидание ответа сервера, лицензии или сетевого ресурса либо тяжёлый код конфигурации при старте (обработчики «ПриНачалеРаботыСистемы»).`,
+      recommendation: 'Сопоставьте время зависания с разделом «Сеть при запуске» ниже. Если сеть ни при чём — включите в замере технологический журнал, чтобы увидеть медленные вызовы.' });
+  }
+  if (m.hungMs > 0) param('Замер запуска', 'Окно «не отвечало»', secs(m.hungMs));
+
+  // ---- окна и диалоги
+  const wins = m.windows || [];
+  if (wins.length) {
+    param('Замер запуска', 'Окна 1С во время запуска', wins.slice(0, 12).map((w) => `«${w.title}» (с ${secs(w.firstRel)})`).join('; '));
+    const special = [
+      { re: /лиценз|license|ключ защиты|hasp/i, id: 'launch.dlg_license', title: 'Во время запуска появлялось окно о лицензии', rec: 'Проверьте доступность лицензий: сервер лицензий, ключ защиты или программную лицензию. Пока окно открыто, 1С ждёт и замер увеличивается.' },
+      { re: /обновлени|update|реструктур/i, id: 'launch.dlg_update', title: 'Во время запуска выполнялось обновление', rec: 'Дождитесь завершения обновления конфигурации, информационной базы или платформы и повторите замер — это разовая задержка.' },
+      { re: /ошибк|error|исключени|exception|не удалось|failed/i, id: 'launch.dlg_error', title: 'Во время запуска появлялось сообщение об ошибке', rec: 'Прочитайте текст ошибки при ручном запуске базы. Ошибки при старте часто вызывают повторные попытки и задержки.' },
+    ];
+    for (const sp of special) {
+      const hit = wins.filter((w) => sp.re.test(w.title));
+      if (hit.length) {
+        add({ id: sp.id, category: 'launch', severity: 'warning', impact: 'medium', title: sp.title,
+          details: hit.slice(0, 4).map((w) => `«${w.title}» — с ${secs(w.firstRel)}, видно ${secs(Math.max(0, w.lastRel - w.firstRel) + 1000)}`).join('; '),
+          recommendation: sp.rec });
+      }
+    }
+  }
+
+  // ---- сетевые соединения процесса 1С
+  const eps = (m.endpoints || []).filter((e) => !isLoopback(e.ra) || e.synMs > 0);
+  if (m.endpoints) {
+    const baseInfo = selBase && (c.bases || []).find((b) => (b.id && b.id === selBase.id) || (b.name && b.name === selBase.name));
+    const baseAddrs = new Set(((baseInfo && baseInfo.addresses) || []).map(String));
+    const label = (e) => {
+      const role = portRole(e.rp);
+      const own = baseAddrs.has(String(e.ra)) ? 'сервер выбранной базы' : null;
+      return [own, role].filter(Boolean).join(', ') || 'порт ' + e.rp;
+    };
+    const fmtEp = (e) => `${e.ra}:${e.rp} — ${label(e)}`;
+    param('Сеть при запуске', 'Соединений клиента 1С', String(eps.length));
+    for (const e of eps.slice().sort((a, b) => a.firstRel - b.firstRel).slice(0, 15)) {
+      const est = e.states.includes('Established');
+      param('Сеть при запуске', fmtEp(e), `с ${secs(e.firstRel)}${e.synMs ? `, ожидание ответа ${secs(e.synMs)}` : ''}${est ? '' : ', соединение не установлено'}`);
+    }
+    const failed = eps.filter((e) => e.synMs >= 1500 && !e.states.includes('Established'));
+    const slow = eps.filter((e) => e.synMs >= 1500 && e.states.includes('Established'));
+    if (failed.length) {
+      const total = failed.reduce((a, e) => a + e.synMs, 0);
+      const hasp = failed.some((e) => e.rp === 475);
+      add({ id: 'launch.conn_fail', category: 'launch', severity: 'warning', impact: 'high',
+        title: `1С пыталась подключиться к недоступным адресам (ожидание ${secs(total)})`,
+        details: failed.slice(0, 6).map((e) => `${fmtEp(e)}: нет ответа ${secs(e.synMs)}`).join('; ') + '. Каждая такая попытка задерживает запуск на время ожидания (обычно 2–21 с).',
+        recommendation: hasp
+          ? 'Если аппаратные ключи не используются — отключите их поиск (см. раздел «Лицензирование»); иначе укажите в nethasp.ini точный адрес сервера ключей.'
+          : 'Проверьте, нужен ли этот адрес: удалите из списка баз устаревшие серверы, исправьте адрес сервера лицензий или веб-сервера, проверьте брандмауэр.' });
+    }
+    if (slow.length) {
+      add({ id: 'launch.conn_slow', category: 'launch', severity: 'info', impact: 'medium',
+        title: 'Медленная установка сетевых соединений при запуске',
+        details: slow.slice(0, 6).map((e) => `${fmtEp(e)}: соединение установлено через ${secs(e.synMs)}`).join('; '),
+        recommendation: 'Проверьте качество сети до этих адресов (потери пакетов, брандмауэр, VPN).' });
+    }
+  }
+
+  // ---- частота процессора во время запуска
+  if (st.cpuPerf && st.cpuPerf.samples >= 3) {
+    param('Замер запуска', 'Производительность CPU (сред./мин., % от номинала)', `${st.cpuPerf.avg}% / ${st.cpuPerf.min}%`);
+    if (st.cpuPerf.avg < 75) {
+      const battery = c.power && c.power.onBattery;
+      add({ id: 'launch.cpu_throttled', category: 'launch', severity: 'warning', impact: 'high',
+        title: `Процессор работал на пониженной частоте во время запуска (${st.cpuPerf.avg}% от номинала)`,
+        details: 'Во время запуска 1С процессор снижал частоту: экономичный план электропитания, перегрев или ограничение питания.' + (battery ? ' Ноутбук работал от батареи.' : ''),
+        recommendation: c.os && c.os.isVirtual
+          ? 'Включите план «Высокая производительность» в Windows этой ВМ и на хосте виртуализации, проверьте, что у ВМ нет ограничения процессора (Limit/«Резерв» в настройках ВМ) и что хост не перегружен другими ВМ.'
+          : 'Включите план «Высокая производительность»' + (battery ? ', подключите зарядное устройство' : '') + ', проверьте охлаждение (пыль, термопаста) и настройки BIOS.' });
+    }
+  }
+
+  // ---- серия замеров
+  const runs = (m.runs || []).filter((r) => r.cleanMs !== null && r.cleanMs !== undefined && ['ready', 'manual', 'timeout'].includes(r.status));
+  if (m.runs && m.runs.length > 1) {
+    param('Замер запуска', 'Серия запусков', m.runs.map((r) => `${r.n}: ${r.cleanMs !== null && r.cleanMs !== undefined ? secs(r.cleanMs) : r.status}`).join('; ') + (m.runIndex ? ` (в результате — запуск ${m.runIndex}, медиана)` : ''));
+  }
+  if (runs.length >= 2) {
+    const cold = runs[0];
+    const warm = runs.slice(1).map((r) => r.cleanMs).sort((a, b) => a - b);
+    const warmMed = warm[Math.floor((warm.length - 1) / 2)];
+    param('Замер запуска', m.cleanStart ? 'Без кэша / с кэшем' : 'Холодный / тёплый запуск', `${secs(cold.cleanMs)} / ${secs(warmMed)}`);
+    if (m.cleanStart) {
+      const diff = cold.cleanMs - warmMed;
+      if (diff >= 3000) {
+        add({ id: 'launch.cache_rebuild', category: 'cache', severity: 'info', impact: diff >= 10000 ? 'high' : 'medium',
+          title: `Без кэша конфигурации 1С запускается на ${secs(diff)} дольше`,
+          details: `Первый запуск выполнен с очисткой кэша (/ClearCache): ${secs(cold.cleanMs)}, повторные с кэшем: ${secs(warmMed)}. Столько же пользователь ждёт каждый раз, когда кэш теряется: после очистки профиля, программ-«чистильщиков», при перемещаемом профиле или новом рабочем месте.`,
+          recommendation: 'Не очищайте кэш 1С без необходимости (исключите %LOCALAPPDATA%\\1C и %APPDATA%\\1C из программ очистки и перемещаемого профиля), держите его на SSD. Если разница большая и в серверной базе — проверьте скорость сети до сервера: кэш загружается с сервера.' });
+      } else {
+        add({ id: 'launch.cache_ok', category: 'cache', severity: 'ok', title: `Кэш конфигурации почти не влияет на запуск (${secs(Math.max(0, diff))})` });
+      }
+    } else if (cold.cleanMs - warmMed >= 4000 && cold.cleanMs >= warmMed * 1.5) {
+      add({ id: 'launch.cold_slow', category: 'launch', severity: 'warning', impact: 'medium',
+        title: `Первый запуск на ${secs(cold.cleanMs - warmMed)} дольше повторных`,
+        details: `Холодный запуск: ${secs(cold.cleanMs)}, повторные: ${secs(warmMed)}. При первом запуске файлы платформы и кэша читаются с диска и проверяются антивирусом, при повторных — берутся из памяти Windows. Большая разница указывает на медленный диск или проверку файлов антивирусом.`,
+        recommendation: 'Перенесите платформу, кэш 1С и TEMP на SSD и добавьте каталоги 1С в исключения антивируса.' });
+    } else if (warmMed > 15000 && cold.cleanMs < warmMed * 1.3) {
+      add({ id: 'launch.warm_slow', category: 'launch', severity: 'info', impact: 'medium',
+        title: `Повторные запуски почти так же медленны (${secs(warmMed)})`,
+        details: 'Повторный запуск берёт файлы из памяти Windows, поэтому диск здесь не главная причина. Время уходит на процессор, сеть, сервер 1С, лицензии или код конфигурации при старте.',
+        recommendation: 'Смотрите разделы «Сеть при запуске», «Лицензирование» и нагрузку на процессор; для точного ответа включите технологический журнал в замере.' });
+    }
+    if (warm.length >= 2) {
+      const spread = warm[warm.length - 1] - warm[0];
+      if (spread >= 3000 && spread / warmMed > 0.4) {
+        add({ id: 'launch.unstable', category: 'launch', severity: 'info', impact: 'low',
+          title: `Время запуска нестабильно: разброс ${secs(spread)}`,
+          details: `Повторные запуски: ${warm.map(secs).join(', ')}. Нестабильность обычно вызывает фоновая нагрузка (обновления, антивирус, резервное копирование) или нестабильная сеть до сервера.`,
+          recommendation: 'Повторите замер в спокойное время и посмотрите раздел «Сторонние процессы».' });
+      }
+    }
+  }
+}
+
+/** Выводы по технологическому журналу, записанному во время замера */
+function analyzeTechlog(m, add, param) {
+  const tl = m.techlog;
+  if (!tl) return;
+  const G = 'Технологический журнал';
+  if (tl.status === 'skipped_exists') { param(G, 'Состояние', 'не включался: журнал уже настроен для этой платформы'); return; }
+  if (tl.status === 'unsupported') return;
+  if (tl.status === 'failed' || !tl.summary) {
+    add({ id: 'tl.failed', category: 'launch', severity: 'info', title: 'Технологический журнал не удалось включить',
+      details: tl.error || '', recommendation: 'Запустите 1С-Доктор от имени администратора или подтвердите запрос контроля учётных записей.' });
+    return;
+  }
+  const x = tl.summary;
+  param(G, 'Записей', `${x.records} в ${x.files} файлах`);
+  for (const [ev, v] of Object.entries(x.byEvent || {}).sort((a, b) => b[1].totalMs - a[1].totalMs).slice(0, 10)) param(G, `Событие ${ev}`, `${v.count} шт., суммарно ${fmtMs(v.totalMs)}, максимум ${fmtMs(v.maxMs)}`);
+  if (!x.records) {
+    add({ id: 'tl.empty', category: 'launch', severity: 'info', title: 'Технологический журнал не записал событий',
+      details: 'Платформа не прочитала временную настройку журнала (например, используется другой каталог конфигурационных файлов в conf.cfg) или за время запуска не было медленных операций и ошибок.' });
+    return;
+  }
+  const lic = x.license || {};
+  const licBad = (lic.texts || []).some((t) => /не обнаружен|не найден|not found|ошибк|error/i.test(t));
+  if (lic.maxMs >= 1000 || licBad) {
+    add({ id: 'tl.license', category: 'license', severity: lic.maxMs >= 3000 ? 'warning' : 'info', impact: lic.maxMs >= 3000 ? 'high' : 'medium',
+      title: `Получение лицензии при запуске: ${fmtMs(lic.totalMs)}`,
+      details: (lic.texts || []).slice(0, 3).join('; ') || 'Платформа долго искала лицензию.',
+      recommendation: 'Если используются программные лицензии — отключите поиск аппаратных ключей (UseHwLicenses=0); если сервер лицензий — укажите его адрес явно (nethasp.ini) и проверьте доступность.' });
+  }
+  const sc = x.serverCalls || {};
+  if (sc.totalMs >= 2000) {
+    const share = m.cleanMs ? sc.totalMs / m.cleanMs : 0;
+    add({ id: 'tl.server_calls', category: 'launch', severity: share >= 0.3 ? 'warning' : 'info', impact: share >= 0.3 ? 'high' : 'medium',
+      title: `Вызовы сервера при запуске: ${sc.count} шт., суммарно ${fmtMs(sc.totalMs)}${share ? ` (${Math.round(share * 100)}% времени запуска)` : ''}`,
+      details: 'Самые долгие: ' + (x.slowCalls || []).slice(0, 5).map((c) => `${fmtMs(c.ms)} — ${c.where || c.event}`).join('; '),
+      recommendation: 'Долгие вызовы выполняет код конфигурации при старте (обработчики «ПриНачалеРаботыСистемы», формы начальной страницы, обновление). Уберите тяжёлые формы с начальной страницы; если долгие вызовы в типовых модулях — проверьте производительность сервера 1С и СУБД или передайте список разработчику.' });
+  }
+  if (x.dbMs >= 2000) {
+    add({ id: 'tl.slow_queries', category: 'launch', severity: 'warning', impact: 'medium',
+      title: `Медленные запросы к базе при запуске: суммарно ${fmtMs(x.dbMs)}`,
+      details: (x.slowQueries || []).slice(0, 4).map((q) => `${fmtMs(q.ms)} — ${q.where || q.event}${q.sql ? ': ' + q.sql : ''}`).join('; '),
+      recommendation: 'Для файловой базы: тестирование и исправление (сжатие таблиц), перенос базы на SSD. Для серверной: обновление статистики и индексов в СУБД. Уберите со стартовой страницы списки с тяжёлыми отборами и сортировками.' });
+  }
+  if (x.exceptionCount) {
+    add({ id: 'tl.exceptions', category: 'launch', severity: x.exceptionCount >= 5 ? 'warning' : 'info', impact: 'medium',
+      title: `Ошибки (исключения) во время запуска: ${x.exceptionCount}`,
+      details: (x.exceptions || []).slice(0, 5).map((e) => `${e.count > 1 ? e.count + '× ' : ''}${e.descr}`).join('; '),
+      recommendation: 'Ошибки при старте часто сопровождаются повторными попытками и ожиданием (подключение к интернет-сервисам, недоступные пути, права). Устраните причины или отключите неиспользуемые интеграции.' });
+  }
+  if ((x.http || {}).totalMs >= 3000) {
+    add({ id: 'tl.http', category: 'launch', severity: 'info', impact: 'medium', title: `HTTP-запросы во время запуска: ${fmtMs(x.http.totalMs)}`,
+      details: `Запросов: ${x.http.count}.`, recommendation: 'Проверьте скорость веб-сервера публикации и прокси.' });
+  }
 }
 
 /** Покрыт ли путь исключениями антивируса (префикс, поддержка * и %VAR%) */
@@ -87,6 +342,9 @@ function needsAdminForPath(p, paths) {
 function analyze(input) {
   const d = input.discover || {};
   const c = input.collect || {};
+  normalizeCollect(c);
+  const isVm = !!(c.os && c.os.isVirtual);
+  const hv = isVm ? hypervisorOf(c) : '';
   const m = input.measurement || null;
   const ctx = input.context || {};
   const bases = input.bases || [];
@@ -205,11 +463,25 @@ function analyze(input) {
         details: 'Большой объём трафика при запуске означает, что конфигурация загружалась с сервера (первый запуск, очищенный или неактуальный кэш, обновление конфигурации).',
         recommendation: 'Повторите замер: второй запуск должен использовать локальный кэш и пройти быстрее. Если объём не уменьшается — проверьте, не очищается ли кэш (перемещаемый профиль, политики очистки).' });
     }
+    if (m.monitor === 'basic') {
+      add({ id: 'launch.basic_monitor', category: 'launch', severity: 'info',
+        title: 'Замер выполнен в упрощённом режиме мониторинга',
+        details: 'Основной монитор (PowerShell/WMI) не запустился, поэтому данные о нагрузке на диск, сеть и активности антивируса во время запуска недоступны. Время этапов запуска измерено корректно.',
+        recommendation: 'Проверьте, не блокирует ли антивирус или политика безопасности запуск PowerShell; при повреждённом WMI выполните от администратора: winmgmt /verifyrepository и lodctr /R.' });
+    } else if (m.perfSource === 'proc') {
+      add({ id: 'launch.no_wmi_perf', category: 'launch', severity: 'info',
+        title: 'Счётчики производительности Windows не ответили во время замера',
+        details: 'Загрузка процессора оценивалась по процессам; данных о диске и сети нет. Обычно это означает очень медленный или повреждённый WMI.',
+        recommendation: 'Выполните от администратора: lodctr /R и winmgmt /resyncperf, затем перезагрузите компьютер и повторите замер.' });
+    }
     if (ctx.preRunning && ctx.preRunning.length) {
       add({ id: 'launch.pre_running', category: 'launch', severity: 'info',
         title: 'Во время замера уже были запущены другие сеансы 1С',
         details: 'Часть библиотек платформы была загружена в память заранее, поэтому «холодный» запуск может быть медленнее измеренного.' });
     }
+
+    analyzeLaunchDeep(m, st, c, selBase, add, param);
+    analyzeTechlog(m, add, param);
   }
 
   // ======================== СИСТЕМА ========================
@@ -251,10 +523,6 @@ function analyze(input) {
       add({ id: 'system.pagefile', category: 'system', severity: 'warning', impact: 'medium', title: 'Файл подкачки отключён',
         details: 'При нехватке оперативной памяти 1С может завершаться с ошибкой или работать медленно.', recommendation: 'Включите автоматический выбор размера файла подкачки (Система → Дополнительные параметры → Быстродействие → Виртуальная память).' });
     }
-    if (os.isVirtual) {
-      add({ id: 'system.virtual', category: 'system', severity: 'info', title: 'Компьютер является виртуальной машиной',
-        details: 'Скорость 1С зависит от выделенных ресурсов (vCPU, память, тип хранилища) и нагрузки на хост.' });
-    }
     if (c.startupItems > 20) {
       add({ id: 'system.startup', category: 'system', severity: 'info', title: `Много программ в автозагрузке: ${c.startupItems}`,
         recommendation: 'Отключите ненужные программы в Диспетчере задач → Автозагрузка.' });
@@ -270,7 +538,8 @@ function analyze(input) {
     const perf = cpu.performancePercent;
     if (perf && perf < 60) {
       add({ id: 'system.cpu_throttle', category: 'system', severity: 'info', impact: 'medium', title: `Процессор работает на ${perf}% от номинальной частоты`,
-        details: 'Частота снижена режимом энергосбережения или перегревом.', recommendation: 'Включите план электропитания «Высокая производительность», проверьте систему охлаждения.' });
+        details: isVm ? 'В виртуальной машине это значит, что хост снижает частоту (экономичный режим электропитания хоста) или ограничивает процессор ВМ.' : 'Частота снижена режимом энергосбережения или перегревом.',
+        recommendation: isVm ? 'Включите «Высокую производительность» в Windows ВМ и на хосте (в BIOS хоста — режим Performance), снимите ограничение процессора в настройках ВМ.' : 'Включите план электропитания «Высокая производительность», проверьте систему охлаждения.' });
     }
   }
 
@@ -296,17 +565,84 @@ function analyze(input) {
   const sysDisk = disks.find((x) => x.letter && x.letter.toUpperCase() === sysLetter);
   for (const dk of disks) {
     if (dk.type === 'local' || dk.type === 'network') {
-      param('Диски', `Диск ${dk.letter}:`, `${dk.type === 'network' ? 'сетевой ' + (dk.remote || '') : (dk.media || '?') + (dk.bus ? ' / ' + dk.bus : '')}, свободно ${dk.freeGB} из ${dk.sizeGB} ГБ`);
+      const lat = dk.type === 'network' ? '' : latencyText(dk);
+      param('Диски', `Диск ${dk.letter}:`, `${dk.type === 'network' ? 'сетевой ' + (dk.remote || '') : mediaText(dk) + (dk.bus ? ' / ' + dk.bus : '') + (dk.model ? ' / ' + dk.model : '') + (lat ? ` (${lat})` : '')}, свободно ${dk.freeGB} из ${dk.sizeGB} ГБ`);
     }
   }
+  // Где физически лежат файлы, от которых зависит скорость запуска 1С
+  // (с учётом перенесённых профилей, ссылок и перенаправленных папок).
+  const places = onecPlaces(c, d, selInstall, sysLetter);
+  for (const pl of places) {
+    const dk = diskForPath(pl.real, disks);
+    pl.disk = dk;
+    pl.media = dk ? (dk.type === 'network' ? 'network' : dk.media || 'Unspecified') : 'Unspecified';
+    const moved = pl.path && pl.real && lower(pl.path).slice(0, 2) !== lower(pl.real).slice(0, 2) ? ` (ссылка из ${pl.path})` : '';
+    param('Диски', `Расположение: ${pl.label}`, `${pl.real}${moved} — ${placeDiskText(pl)}`);
+  }
+  const onec = places.filter((pl) => pl.key !== 'windows');
+  const onecHdd = onec.filter((pl) => pl.media === 'HDD');
+  const onecFast = onec.filter((pl) => pl.media === 'SSD');
+  const ssdDisk = disks.find((x) => x.type === 'local' && x.media === 'SSD' && x.letter);
+  const listPlaces = (arr) => arr.map((pl) => `${pl.label} — ${pl.real} (${placeDiskText(pl)})`).join('; ');
+  const lat = (dk) => (latencyText(dk) ? ` Замер: ${latencyText(dk)}.` : '');
   if (sysDisk) {
-    if (sysDisk.media === 'HDD') {
-      add({ id: 'disk.system_hdd', category: 'disk', severity: 'warning', impact: 'high', title: `Системный диск ${sysLetter}: — HDD (жёсткий диск)`,
-        details: 'Платформа 1С, кэш конфигураций и временные файлы находятся на медленном механическом диске. Запуск 1С с HDD в 3–5 раз медленнее, чем с SSD.',
-        recommendation: 'Установите SSD-накопитель для системы и программ.' });
+    if (sysDisk.media === 'HDD' && sysDisk.virtual) {
+      const parts = [`Виртуальный диск ${sysLetter}: отвечает со скоростью жёсткого диска.${lat(sysDisk)} У SSD задержка чтения 0,05–0,5 мс, у SSD через гипервизор — до 1 мс, у HDD — 6–15 мс. Значит, файл виртуального диска лежит на HDD (или RAID из HDD) либо хранилище хоста перегружено другими ВМ.`];
+      if (onecHdd.length) parts.push(`На этом же медленном хранилище: ${listPlaces(onecHdd)}.`);
+      if (onecFast.length) parts.push(`На быстром диске: ${listPlaces(onecFast)}.`);
+      add({ id: 'disk.system_slow_vm', category: 'disk', severity: 'warning', impact: onecHdd.length ? 'high' : 'medium', title: `Системный диск ${sysLetter}: виртуальной машины работает медленно, как HDD`,
+        details: parts.join(' '),
+        recommendation: (ssdDisk && onecHdd.length ? `Быстро: ${moveAdvice(onecHdd, ssdDisk)}\nПравильно — перенести виртуальный диск на SSD хоста. ` : '') + vmSlowStorageRecommendation(hv) });
+    } else if (sysDisk.media === 'HDD') {
+      const parts = ['С системного диска при каждом запуске 1С читаются файлы Windows и системные библиотеки.' + lat(sysDisk)];
+      if (onecHdd.length) parts.push(`На жёстком диске также находятся: ${listPlaces(onecHdd)}.`);
+      if (onecFast.length) parts.push(`Уже на SSD: ${listPlaces(onecFast)}.`);
+      parts.push('Запуск 1С с HDD обычно в 3–5 раз медленнее, чем с SSD.');
+      add({ id: 'disk.system_hdd', category: 'disk', severity: 'warning', impact: onecHdd.length ? 'high' : 'medium', title: `Системный диск ${sysLetter}: — HDD (жёсткий диск)${sysDisk.mediaSource === 'probe' ? ', определено по скорости' : ''}`,
+        details: parts.join(' '),
+        recommendation: onecHdd.length
+          ? `Установите SSD для системы и программ. Если это невозможно — ${moveAdvice(onecHdd, ssdDisk)}`
+          : 'Файлы 1С уже вынесены на SSD — это правильно. Для дальнейшего ускорения перенесите на SSD систему (Windows).' });
     } else if (sysDisk.media === 'SSD') {
-      add({ id: 'disk.system_ssd', category: 'disk', severity: 'ok', title: `Системный диск ${sysLetter}: — SSD` });
+      add({ id: 'disk.system_ssd', category: 'disk', severity: 'ok', title: `Системный диск ${sysLetter}: — ${mediaText(sysDisk)}${latencyText(sysDisk) ? ` (${latencyText(sysDisk)})` : ''}` });
+      if (sysDisk.slowSsd) {
+        add({ id: 'disk.ssd_slow', category: 'disk', severity: 'warning', impact: 'medium', title: `SSD ${sysLetter}: отвечает медленно${sysDisk.probe && sysDisk.probe.read ? ` (чтение ${latencyText(sysDisk)})` : ''}`,
+          details: `${sysDisk.model ? sysDisk.model + '. ' : ''}Для SSD нормальная задержка случайного чтения 0,05–0,5 мс. Частые причины: диск заполнен больше чем на 85%, перегрев, износ, дешёвая память без собственного кэша, старая прошивка, режим IDE вместо AHCI в BIOS.`,
+          recommendation: steps([
+            'Освободите на диске не меньше 15–20% места.',
+            'Проверьте износ и температуру бесплатной программой CrystalDiskInfo (crystalmark.info): «Техсостояние» должно быть «Хорошо», температура — ниже 60 °C.',
+            'Обновите прошивку SSD утилитой производителя (Samsung Magician, Crucial Storage Executive, Kingston SSD Manager, WD Dashboard).',
+            'В BIOS/UEFI режим контроллера SATA должен быть AHCI (или NVMe), а не IDE/Legacy.',
+            'Если после этого задержка не ниже 1 мс — замените накопитель.',
+          ]) });
+      }
+    } else if (sysDisk.virtual && sysDisk.speed === 'medium') {
+      add({ id: 'disk.system_vm_medium', category: 'disk', severity: 'info', impact: 'medium', title: `Системный диск ${sysLetter}: виртуальной машины — средняя скорость, медленнее локального SSD`,
+        details: `${lat(sysDisk).trim()} Это быстрее HDD, но медленнее SSD (меньше 1 мс). Так бывает при сетевом хранилище (iSCSI, NFS, SMB, облачные диски Azure/AWS уровня «Стандартный»), «тонких» дисках, работе поверх снимков (контрольных точек) или перегрузке хоста другими ВМ.`,
+        recommendation: vmSlowStorageRecommendation(hv) });
     }
+  }
+  const onecHddOther = sysDisk && sysDisk.media === 'HDD' ? [] : onecHdd;
+  if (onecHddOther.length) {
+    const letters = [...new Set(onecHddOther.map((pl) => pl.disk && pl.disk.letter).filter(Boolean))].map((l) => l + ':').join(', ');
+    const virt = onecHddOther.some((pl) => pl.disk && pl.disk.virtual);
+    if (virt) {
+      add({ id: 'disk.onec_slow_vm', category: 'disk', severity: 'warning', impact: 'high', title: `Файлы 1С находятся на медленном виртуальном диске ${letters}`,
+        details: `По замеру диск отвечает со скоростью HDD: ${listPlaces(onecHddOther)}.${onecHddOther[0].disk ? lat(onecHddOther[0].disk) : ''} 1С при запуске читает и записывает тысячи мелких файлов.`,
+        recommendation: (ssdDisk ? `Быстро: ${moveAdvice(onecHddOther, ssdDisk)}\nПравильно — перенести виртуальный диск на SSD хоста. ` : '') + vmSlowStorageRecommendation(hv) });
+    } else {
+      add({ id: 'disk.onec_hdd', category: 'disk', severity: 'warning', impact: 'high', title: `Файлы 1С находятся на жёстком диске (HDD) ${letters}`,
+        details: `На медленном механическом диске: ${listPlaces(onecHddOther)}. 1С при запуске читает и записывает тысячи мелких файлов — на HDD это в разы медленнее, чем на SSD.`,
+        recommendation: moveAdvice(onecHddOther, ssdDisk) });
+    }
+  }
+  const onecNet = onec.filter((pl) => pl.media === 'network' && pl.key !== 'platform');
+  if (onecNet.length) {
+    add({ id: 'disk.onec_network', category: 'disk', severity: 'warning', impact: 'medium', title: 'Папки 1С пользователя находятся на сетевом диске',
+      details: `Перенаправленные папки или перемещаемый профиль: ${listPlaces(onecNet)}. Каждое обращение 1С к кэшу и настройкам идёт по сети.`,
+      recommendation: 'Исключите %APPDATA%\\1C из перенаправления папок или перемещаемого профиля.' });
+  }
+  if (sysDisk) {
     const freePct = sysDisk.sizeGB ? sysDisk.freeGB / sysDisk.sizeGB : 1;
     if (sysDisk.freeGB < 5 || freePct < 0.08) {
       add({ id: 'disk.system_free', category: 'disk', severity: 'warning', impact: 'medium', title: `Мало места на системном диске: ${sysDisk.freeGB} ГБ`,
@@ -316,6 +652,11 @@ function analyze(input) {
       add({ id: 'disk.health', category: 'disk', severity: 'critical', impact: 'high', title: `Состояние системного диска: ${sysDisk.health}`,
         recommendation: 'Срочно сделайте резервную копию данных и замените диск.' });
     }
+  }
+
+  // ======================== ВИРТУАЛЬНАЯ МАШИНА ========================
+  if (isVm) {
+    analyzeVm({ hv, vm: c.vm, cpuName: cpu && cpu.name, totalMemMB: os && os.totalMemMB, disks, server: false, category: 'system', group: 'Система', add, param });
   }
 
   // ======================== АНТИВИРУС ========================
@@ -546,11 +887,15 @@ function analyze(input) {
           add({ id: 'net.wifi_file', category: 'network', severity: 'critical', impact: 'high', title: 'Файловая база по сети через Wi-Fi',
             details: 'Работа с файловой базой через беспроводную сеть очень медленная и грозит повреждением базы при обрывах связи.', recommendation: 'Подключите компьютер кабелем (1 Гбит/с).' });
         }
+      } else if (info.drive && info.drive.media === 'HDD' && info.drive.virtual) {
+        add({ id: 'ib.slow_vm', category: 'infobase', severity: 'warning', impact: 'high', title: `База находится на медленном виртуальном диске ${info.letter}: (скорость HDD)`,
+          details: `Файловая СУБД 1С выполняет множество случайных операций чтения и записи.${latencyText(info.drive) ? ` Замер диска: ${latencyText(info.drive)} (у SSD — меньше 1 мс).` : ''}`,
+          recommendation: vmSlowStorageRecommendation(hv, { db: true }) });
       } else if (info.drive && info.drive.media === 'HDD') {
         add({ id: 'ib.hdd', category: 'infobase', severity: 'warning', impact: 'high', title: `База находится на жёстком диске (HDD) ${info.letter}:`,
-          details: 'Файловая СУБД 1С выполняет множество случайных операций чтения — на HDD это в разы медленнее, чем на SSD.', recommendation: 'Перенесите каталог базы на SSD.' });
+          details: 'Файловая СУБД 1С выполняет множество случайных операций чтения — на HDD это в разы медленнее, чем на SSD.' + (latencyText(info.drive) ? ` Замер: ${latencyText(info.drive)}.` : ''), recommendation: 'Перенесите каталог базы на SSD: скопируйте папку базы (когда в ней никто не работает) и в списке баз 1С измените путь («Изменить» → «Каталог информационной базы»).' });
       } else if (info.drive && info.drive.media === 'SSD') {
-        add({ id: 'ib.ssd', category: 'infobase', severity: 'ok', title: `База расположена на SSD (${info.letter}:)` });
+        add({ id: 'ib.ssd', category: 'infobase', severity: 'ok', title: `База расположена на ${info.drive.virtual ? 'быстром виртуальном диске' : 'SSD'} (${info.letter}:)${latencyText(info.drive) ? ` — ${latencyText(info.drive)}` : ''}` });
       }
       if (info.cdSize > 10 * GB) {
         add({ id: 'ib.size', category: 'infobase', severity: 'warning', impact: 'medium', title: `Большой размер файловой базы: ${fmtBytes(info.cdSize)}`,
@@ -619,6 +964,10 @@ function analyze(input) {
     if (info && b === info) continue;
     if (b.type === 'file' && b.exists && b.cdSize) param('Другие базы', b.name, `${fmtBytes(b.cdSize)} — ${b.path}`);
   }
+
+  // ======================== ДОПОЛНИТЕЛЬНЫЕ ПРОВЕРКИ ========================
+  analyzeExtra({ c, d, selBase, selInstall, bases, add, param });
+  analyzeTuning({ c, d, selBase, bases, add, param });
 
   // ======================== ИТОГ ========================
   findings.sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity] || IMPACT_ORDER[a.impact] - IMPACT_ORDER[b.impact]);

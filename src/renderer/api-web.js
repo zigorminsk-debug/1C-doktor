@@ -29,10 +29,42 @@
     applyFixes: (items) => call('applyFixes', items),
     history: () => call('history'),
     clearHistory: () => call('clearHistory'),
+    changes: () => call('changes'),
+    undoChange: (id) => call('undoChange', id),
     getResult: (id) => call('getResult', id),
     pickFolder: async () => window.prompt('Каталог файловой информационной базы:', 'D:\\Bases\\Buh'),
     exportReport: async (id) => { window.open('api/report/' + encodeURIComponent(id), '_blank'); return 'отчёт открыт в новой вкладке'; },
-    openExternal: async (url) => { window.open(url, '_blank'); return true; },
+    openExternal: async (url) => { if (/^https?:/i.test(url)) window.open(url, '_blank', 'noopener'); else if (/^(mailto|tel):/i.test(url)) window.location.href = url; return true; },
+    watchStatus: () => call('watchStatus'),
+    watchStart: (k) => call('watchStart', k),
+    watchStop: () => call('watchStop'),
+    watchReport: (d) => call('watchReport', d),
+    watchNotify: (on) => call('watchNotify', on),
+    watchAutostart: (on) => call('watchAutostart', on),
+    watchWeekly: (cfg) => call('watchWeekly', cfg),
+    watchWeeklyNow: () => call('watchWeeklyNow'),
+    watchExport: async (d) => { window.open('api/watch-report/' + (Number(d) || 1), '_blank'); return null; },
+    serverCheck: (o) => call('serverCheck', o),
+    serverLast: () => call('serverLast'),
+    serverFix: (items) => call('serverFix', items),
+    serverExport: async () => { window.open('api/server-report', '_blank'); return 'отчёт открыт в новой вкладке'; },
+    fleetSelf: () => call('fleetSelf'),
+    fleetSaveSelf: async () => {
+      const b = await call('fleetSelf');
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([JSON.stringify(b)], { type: 'application/json' }));
+      a.download = '1C-Doktor-' + (b.computer || 'pc') + '.json';
+      document.body.appendChild(a); a.click(); a.remove();
+      return a.download;
+    },
+    fleetDemo: () => call('fleetDemo'),
+    fleetSummarize: (files) => call('fleetSummarize', files),
+    fleetExport: async (summary) => {
+      const html = await call('fleetReportHtml', summary);
+      const w = window.open(URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' })), '_blank');
+      return w ? 'отчёт открыт в новой вкладке' : null;
+    },
+    onAppEvent: (cb) => { ensureEvents(); listeners.add((ev) => { if (ev && ev.type === 'app') cb(ev.ch, ev.payload); }); },
     onEvent: (cb) => { ensureEvents(); listeners.add(cb); return () => listeners.delete(cb); },
   };
 })();
