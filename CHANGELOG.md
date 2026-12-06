@@ -4,6 +4,10 @@
 Номера выпусков назначаются автоматически при каждом push (последний тег + 1 к патчу);
 подробный список коммитов каждого выпуска — на странице [Releases](https://github.com/zigorminsk-debug/1C-doktor/releases).
 
+## [1.6.3] — 2026-12-05
+### Исправлено
+- «Наблюдение»: переключение периода (сутки/неделя) во время загрузки отчёта больше не теряется.
+
 ## [1.6.2] — 2026-12-05
 ### Исправлено
 - **Белый прямоугольник вместо графика в «Этапах запуска»** при масштабе экрана Windows больше 100% (125%, 150%): холст графика
@@ -255,6 +259,7 @@
 - История замеров, сравнение «было → стало», экспорт отчёта в HTML/JSON.
 - Установщик `setup.exe` (NSIS), сборка в GitHub Actions с дымовым тестом на Windows.
 
+[1.6.3]: https://github.com/zigorminsk-debug/1C-doktor/releases/tag/v1.6.3
 [1.6.2]: https://github.com/zigorminsk-debug/1C-doktor/releases/tag/v1.6.2
 [1.6.1]: https://github.com/zigorminsk-debug/1C-doktor/releases/tag/v1.6.1
 [1.6.0]: https://github.com/zigorminsk-debug/1C-doktor/releases/tag/v1.6.0

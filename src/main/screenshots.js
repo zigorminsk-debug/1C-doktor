@@ -74,9 +74,11 @@ async function run(win, dir) {
   await js(`document.querySelector('.main').scrollTop = 0; true`);
 
   // 7. Фоновое наблюдение (демо-данные за неделю)
+  // за последние сутки демо-событий может не быть (вечер, выходные) — сразу берём неделю
   await click('.nav-item[data-view="watch"]');
-  await waitFor(`document.querySelectorAll('#wEvents li').length > 1`, 30000);
+  await waitFor(`document.querySelector('#wPeriod button[data-d="7"]')`, 30000);
   await click('#wPeriod button[data-d="7"]');
+  await waitFor(`document.querySelectorAll('#wEvents li').length > 1`, 30000);
   await sleep(2500);
   await shot('08-watch');
 

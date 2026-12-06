@@ -755,13 +755,17 @@
   }
 
   async function loadWatchReport() {
-    if (watch.loading) return;
+    // период переключили во время загрузки — загрузим ещё раз с новым периодом, а не проигнорируем щелчок
+    if (watch.loading) { watch.pending = true; return; }
     watch.loading = true;
     try {
       const rep = await api.watchReport(watch.days);
       watch.report = rep;
       renderWatchReport(rep);
-    } catch (e) { toast(e.message, 'err'); } finally { watch.loading = false; }
+    } catch (e) { toast(e.message, 'err'); } finally {
+      watch.loading = false;
+      if (watch.pending) { watch.pending = false; loadWatchReport(); }
+    }
   }
 
   function renderWatchReport(rep) {
